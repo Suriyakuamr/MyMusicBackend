@@ -1,0 +1,24 @@
+# 1. Build Stage
+FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+WORKDIR /src
+
+# Copy project file and restore dependencies
+COPY *.csproj ./
+RUN dotnet restore
+
+# Copy the rest of the code and build
+COPY . ./
+RUN dotnet publish -c Release -o /app/publish
+
+# 2. Runtime Stage
+FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS final
+WORKDIR /app
+COPY --from=build /app/publish .
+
+# Expose port (standard HTTP port inside container)
+EXPOSE 8080
+
+# Configure ASP.NET Core to listen on port 8080
+ENV ASPNETCORE_HTTP_PORTS=8080
+
+ENTRYPOINT ["dotnet", "MyWebApi.dll"]

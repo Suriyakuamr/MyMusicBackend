@@ -1,0 +1,84 @@
+# Build output
+bin/
+obj/
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Visual Studio Code
+.vscode/
+
+# Rider
+.idea/
+*.sln.iml
+
+# NuGet
+*.nupkg
+*.snupkg
+packages/
+.nuget/
+
+# Logs
+*.log
+logs/
+
+# Test results
+TestResults/
+*.trx
+
+# Coverage
+coverage/
+*.coverage
+*.coveragexml
+
+# ASP.NET Core
+wwwroot/uploads/
+appsettings.Development.json
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# User-specific files
+*.user
+*.rsuser
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# Temporary files
+*.tmp
+*.temp
+
+# Database files
+*.db
+*.sqlite
+*.sqlite3
+
+# Publish output
+publish/
+PublishOutput/
+
+# Azure / deployment
+*.publishsettings
+
+# Node.js (if your project has React/Angular/Next.js frontend)
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Frontend build
+dist/
+build/
+.next/
+out/
+
+# JetBrains
+*.sln.iml
