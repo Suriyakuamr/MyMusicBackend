@@ -1,17 +1,17 @@
 {
   "format": 1,
   "restore": {
-    "D:\\MyMusic2\\backend\\MusicPlatform.API\\MusicPlatform.API.csproj": {}
+    "D:\\MyMusic2\\Git-Backend\\MyMusicBackend\\MusicPlatform.API.csproj": {}
   },
   "projects": {
-    "D:\\MyMusic2\\backend\\MusicPlatform.API\\MusicPlatform.API.csproj": {
+    "D:\\MyMusic2\\Git-Backend\\MyMusicBackend\\MusicPlatform.API.csproj": {
       "version": "1.0.0",
       "restore": {
-        "projectUniqueName": "D:\\MyMusic2\\backend\\MusicPlatform.API\\MusicPlatform.API.csproj",
+        "projectUniqueName": "D:\\MyMusic2\\Git-Backend\\MyMusicBackend\\MusicPlatform.API.csproj",
         "projectName": "MusicPlatform.API",
-        "projectPath": "D:\\MyMusic2\\backend\\MusicPlatform.API\\MusicPlatform.API.csproj",
+        "projectPath": "D:\\MyMusic2\\Git-Backend\\MyMusicBackend\\MusicPlatform.API.csproj",
         "packagesPath": "C:\\Users\\suriya\\.nuget\\packages\\",
-        "outputPath": "D:\\MyMusic2\\backend\\MusicPlatform.API\\obj\\",
+        "outputPath": "D:\\MyMusic2\\Git-Backend\\MyMusicBackend\\obj\\",
         "projectStyle": "PackageReference",
         "configFilePaths": [
           "C:\\Users\\suriya\\AppData\\Roaming\\NuGet\\NuGet.Config",
@@ -53,6 +53,10 @@
             "Azure.Identity": {
               "target": "Package",
               "version": "[1.21.0, )"
+            },
+            "Azure.Security.KeyVault.Secrets": {
+              "target": "Package",
+              "version": "[4.6.0, )"
             },
             "Microsoft.AspNetCore.OpenApi": {
               "target": "Package",
