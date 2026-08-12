@@ -10,6 +10,7 @@ namespace MusicPlatform.API.Data
         }
 
         public DbSet<Song> Songs { get; set; } = null!;
+        public DbSet<Playlist> Playlists { get; set; } = null!;
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -24,6 +25,14 @@ namespace MusicPlatform.API.Data
                 entity.Property(e => e.FileKey).IsRequired().HasMaxLength(500);
                 entity.Property(e => e.ContentType).IsRequired().HasMaxLength(100);
                 entity.Property(e => e.ArtworkUri).IsRequired(false);
+            });
+
+            modelBuilder.Entity<Playlist>(entity =>
+            {
+                entity.HasKey(e => e.Id);
+                entity.Property(e => e.Name).IsRequired().HasMaxLength(200);
+                entity.HasMany(e => e.Songs)
+                      .WithMany();
             });
         }
     }

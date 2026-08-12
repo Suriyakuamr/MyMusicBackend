@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("MusicPlatform.API")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+df0b9d08c18170304e7239dc8b1056001fa9e581")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+64d63b7459369cbbd1b7fd09479276e0d8f9b7a9")]
 [assembly: System.Reflection.AssemblyProductAttribute("MusicPlatform.API")]
 [assembly: System.Reflection.AssemblyTitleAttribute("MusicPlatform.API")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
