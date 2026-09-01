@@ -37,16 +37,29 @@ namespace MusicPlatform.API.Controllers
         {
             if (string.IsNullOrWhiteSpace(s.ArtworkUri)) return s;
 
-            // If it's already a full URL, data URI, or relative API path, return as is
+            string formattedUri = s.ArtworkUri;
+
             if (s.ArtworkUri.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
                 s.ArtworkUri.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-                s.ArtworkUri.StartsWith("data:", StringComparison.OrdinalIgnoreCase) ||
-                s.ArtworkUri.StartsWith("/api/", StringComparison.OrdinalIgnoreCase))
+                s.ArtworkUri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
             {
-                return s;
+                formattedUri = s.ArtworkUri;
+            }
+            else if (s.ArtworkUri.StartsWith("/api/", StringComparison.OrdinalIgnoreCase))
+            {
+                var req = HttpContext?.Request;
+                formattedUri = (req != null && req.Host.HasValue) 
+                    ? $"{req.Scheme}://{req.Host.Value}{s.ArtworkUri}"
+                    : s.ArtworkUri;
+            }
+            else
+            {
+                var req = HttpContext?.Request;
+                formattedUri = (req != null && req.Host.HasValue) 
+                    ? $"{req.Scheme}://{req.Host.Value}/api/songs/{s.Id}/artwork"
+                    : $"/api/songs/{s.Id}/artwork";
             }
 
-            // Otherwise, ArtworkUri holds the Cloudflare R2 Key. Format as streaming URL.
             return new Song
             {
                 Id = s.Id,
@@ -57,7 +70,7 @@ namespace MusicPlatform.API.Controllers
                 ContentType = s.ContentType,
                 Duration = s.Duration,
                 FileSize = s.FileSize,
-                ArtworkUri = $"/api/songs/{s.Id}/artwork",
+                ArtworkUri = formattedUri,
                 CreatedAt = s.CreatedAt
             };
         }
