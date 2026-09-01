@@ -80,7 +80,7 @@ namespace MusicPlatform.API.Controllers
             return Ok(songs!.Select(PrepareSongForResponse));
         }
 
-        [HttpGet("{id}")]
+        [HttpGet("{id:guid}")]
         public async Task<IActionResult> GetById(Guid id)
         {
             var cacheKey = SongMetadataCacheKey(id);
@@ -196,7 +196,7 @@ namespace MusicPlatform.API.Controllers
             }
         }
 
-        [HttpGet("{id}/stream")]
+        [HttpGet("{id:guid}/stream")]
         public async Task<IActionResult> Stream(Guid id)
         {
             var audioBytesKey = SongAudioBytesCacheKey(id);
@@ -249,7 +249,7 @@ namespace MusicPlatform.API.Controllers
             }
         }
 
-        [HttpGet("{id}/artwork")]
+        [HttpGet("{id:guid}/artwork")]
         public async Task<IActionResult> GetArtwork(Guid id)
         {
             var metadataKey = SongMetadataCacheKey(id);
@@ -348,7 +348,7 @@ namespace MusicPlatform.API.Controllers
             return Ok(new { message = $"Successfully migrated {migratedCount} existing artwork images to Cloudflare R2.", totalEvaluated = songsWithBase64.Count });
         }
 
-        [HttpDelete("{id}")]
+        [HttpDelete("{id:guid}")]
         public async Task<IActionResult> Delete(Guid id)
         {
             var song = await _context.Songs.FindAsync(id);
