@@ -5,6 +5,7 @@ using Microsoft.Extensions.Caching.Memory;
 using MusicPlatform.API.Data;
 using MusicPlatform.API.Models;
 using MusicPlatform.API.Services;
+using MusicPlatform.API.Services.Import;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -71,7 +72,20 @@ namespace MusicPlatform.API.Controllers
                 Duration = s.Duration,
                 FileSize = s.FileSize,
                 ArtworkUri = formattedUri,
-                CreatedAt = s.CreatedAt
+                CreatedAt = s.CreatedAt,
+                Singer = s.Singer,
+                MusicDirector = s.MusicDirector,
+                Lyricist = s.Lyricist,
+                MovieName = s.MovieName,
+                ReleaseYear = s.ReleaseYear,
+                Genre = s.Genre,
+                ChecksumSha256 = s.ChecksumSha256,
+                SourceName = s.SourceName,
+                LicenseStatus = s.LicenseStatus,
+                ArtistId = s.ArtistId,
+                AlbumId = s.AlbumId,
+                MovieId = s.MovieId,
+                GenreId = s.GenreId
             };
         }
 
@@ -137,6 +151,13 @@ namespace MusicPlatform.API.Controllers
 
             try
             {
+                // 0. Compute SHA-256 checksum for duplicate detection
+                string? checksumSha256 = null;
+                await using (var hashStream = file.OpenReadStream())
+                {
+                    checksumSha256 = await AudioValidationHelper.ComputeSha256Async(hashStream);
+                }
+
                 // 1. Upload audio file to Cloudflare R2 storage
                 using var audioStream = file.OpenReadStream();
                 var fileKey = await _storageService.UploadFileAsync(audioStream, file.FileName, file.ContentType);
@@ -192,6 +213,9 @@ namespace MusicPlatform.API.Controllers
                     Duration = duration ?? 0,
                     FileSize = file.Length,
                     ArtworkUri = storedArtworkKey,
+                    ChecksumSha256 = checksumSha256,
+                    SourceName = "Manual Upload",
+                    LicenseStatus = "ManualUpload",
                     CreatedAt = DateTime.UtcNow
                 };
 
