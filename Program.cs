@@ -21,7 +21,9 @@ builder.Services.AddSwaggerGen();
 
 // Configure EF Core with MSSQL
 builder.Services.AddDbContext<MusicDbContext>(options =>
-    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
+    options.UseSqlServer(
+        builder.Configuration.GetConnectionString("DefaultConnection"),
+        sqlOptions => sqlOptions.EnableRetryOnFailure(maxRetryCount: 5, maxRetryDelay: TimeSpan.FromSeconds(10), errorNumbersToAdd: null)));
 
 // Configure R2 Storage Service
 builder.Services.AddScoped<IR2StorageService, R2StorageService>();
