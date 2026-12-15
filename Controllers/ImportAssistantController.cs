@@ -494,6 +494,102 @@ namespace MusicPlatform.API.Controllers
             return Ok(new { song, queuedJob });
         }
 
+        // Attach an admin-supplied authorized audio file directly onto an existing discovered song (keeping all metadata & artwork!)
+        [HttpPost("discovered/{id:guid}/upload-audio")]
+        [DisableRequestSizeLimit]
+        public async Task<IActionResult> AttachAuthorizedAudioFile(
+            Guid id,
+            IFormFile file,
+            [FromForm] string licenseReference,
+            [FromForm] bool approveUpdateExisting = false,
+            [FromForm] bool autoQueueImport = true,
+            CancellationToken ct = default)
+        {
+            var song = await _context.DiscoveredSongs.FindAsync(new object[] { id }, ct);
+            if (song == null) return NotFound("Discovered song not found.");
+
+            if (file == null || file.Length == 0)
+                return BadRequest(new { message = "Please select a valid audio file (.mp3, .flac, or .wav)." });
+
+            if (string.IsNullOrWhiteSpace(licenseReference))
+                return BadRequest(new { message = "Distribution license reference is required." });
+
+            await using var checkStream = new MemoryStream();
+            await file.CopyToAsync(checkStream, ct);
+            checkStream.Position = 0;
+
+            var validation = AudioValidationHelper.ValidateAudioStream(checkStream, file.FileName, file.ContentType);
+            if (!validation.IsValid)
+                return BadRequest(new { message = validation.ErrorMessage ?? "Invalid audio file." });
+
+            var stagingRoot = _localStaging.GetStagingRootPath();
+            Directory.CreateDirectory(stagingRoot);
+
+            var safeName = $"{Guid.NewGuid():N}_{Path.GetFileName(file.FileName)}";
+            var fullPath = Path.Combine(stagingRoot, safeName);
+            checkStream.Position = 0;
+            await using (var fs = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                await checkStream.CopyToAsync(fs, ct);
+            }
+
+            var admin = GetAdminIdentity();
+            song.AuthorizedAudioSourceUrl = $"local://{safeName}";
+            song.AudioFormat = validation.DetectedFormat;
+            song.IsDistributionAuthorized = true;
+            song.IsDownloadPermitted = true;
+            song.LicenseStatus = "Authorized";
+            song.LicenseReference = licenseReference.Trim();
+            song.UpdateExistingRequested = approveUpdateExisting;
+            song.Status = ImportSongStatus.AudioAvailable;
+            song.ApprovedByAdmin = admin;
+            song.ApprovedAt = DateTime.UtcNow;
+            song.UpdatedAt = DateTime.UtcNow;
+
+            var lic = await _context.LicenseRecords.FirstOrDefaultAsync(l => l.DiscoveredSongId == song.Id, ct);
+            if (lic == null)
+            {
+                lic = new LicenseRecord
+                {
+                    Id = Guid.NewGuid(),
+                    DiscoveredSongId = song.Id,
+                    ProviderName = song.SourceName
+                };
+                _context.LicenseRecords.Add(lic);
+            }
+            lic.LicenseType = "AdminSuppliedAuthorizedFile";
+            lic.LicenseReference = song.LicenseReference;
+            lic.AuthorizedDownloadUrl = song.AuthorizedAudioSourceUrl;
+            lic.IsDownloadPermitted = true;
+            lic.IsRedistributionPermitted = true;
+            lic.VerifiedByAdmin = admin;
+            lic.VerifiedAt = DateTime.UtcNow;
+
+            _context.ImportHistoryLogs.Add(new ImportHistoryLog
+            {
+                Id = Guid.NewGuid(),
+                DiscoveredSongId = song.Id,
+                SongTitle = song.Title,
+                Action = "AudioAttached",
+                AdminIdentity = admin,
+                SourceInfo = song.SourceName,
+                RightsVerificationStatus = "Authorized",
+                FinalStatus = song.Status.ToString(),
+                Details = $"Admin attached authorized {validation.DetectedFormat.ToUpperInvariant()} file ({file.FileName})."
+            });
+
+            await _context.SaveChangesAsync(ct);
+
+            ImportJob? queuedJob = null;
+            if (autoQueueImport)
+            {
+                var (_, _, job) = await _queueService.EnqueueSongImportAsync(song.Id, admin, false, ct);
+                queuedJob = job;
+            }
+
+            return Ok(new { message = $"Attached authorized audio to '{song.Title}'.", song, queuedJob });
+        }
+
         [HttpPost("discovered/{id:guid}/publish")]
         public async Task<IActionResult> PublishImportedSong(Guid id, CancellationToken ct)
         {
@@ -760,6 +856,20 @@ namespace MusicPlatform.API.Controllers
             var res = await _queueService.CancelJobAsync(jobId, GetAdminIdentity(), ct);
             if (!res.Cancelled) return BadRequest(new { message = res.Message });
             return Ok(new { message = res.Message });
+        }
+
+        [HttpDelete("jobs/{jobId:guid}")]
+        public async Task<IActionResult> DeleteJob(Guid jobId, CancellationToken ct)
+        {
+            var job = await _context.ImportJobs.FindAsync(new object[] { jobId }, ct);
+            if (job == null) return NotFound("Import job not found.");
+
+            if (job.Status == ImportJobStatus.Queued || job.Status == ImportJobStatus.Processing)
+                return BadRequest(new { message = "Cancel active jobs before deleting." });
+
+            _context.ImportJobs.Remove(job);
+            await _context.SaveChangesAsync(ct);
+            return NoContent();
         }
 
         [HttpGet("history")]

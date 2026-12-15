@@ -31,6 +31,10 @@ namespace MusicPlatform.API.Services.Providers
 
         public bool CanHandle(MusicProviderConfig config)
         {
+            if (config.ProviderKey.Contains("internet-archive", StringComparison.OrdinalIgnoreCase) ||
+                config.BaseUrl.Contains("archive.org", StringComparison.OrdinalIgnoreCase))
+                return false;
+
             if (config.ProviderType == MusicProviderType.LicensedDiscoveryAndAudio)
                 return true;
 

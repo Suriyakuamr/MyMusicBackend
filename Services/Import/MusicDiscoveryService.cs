@@ -67,6 +67,22 @@ namespace MusicPlatform.API.Services.Import
                 new MusicProviderConfig
                 {
                     Id = Guid.NewGuid(),
+                    Name = "Internet Archive (Open-Licensed Audio)",
+                    ProviderKey = "internet-archive-open-audio",
+                    ProviderType = MusicProviderType.LicensedDiscoveryAndAudio,
+                    BaseUrl = "https://archive.org",
+                    ApiEndpoint = "/advancedsearch.php",
+                    IsEnabled = true,
+                    IsDiscoveryAllowed = true,
+                    IsAudioDownloadAuthorized = true,
+                    RequiresWrittenAuthorization = false,
+                    WrittenAuthorizationRef = "Creative Commons BY/BY-SA & Public Domain",
+                    LicenseNotes = "Official Internet Archive audio strictly filtered to Public Domain and Creative Commons BY / BY-SA / CC0 licenses.",
+                    Priority = 2
+                },
+                new MusicProviderConfig
+                {
+                    Id = Guid.NewGuid(),
                     Name = "iTunes Official Music Catalog",
                     ProviderKey = "itunes-official-api",
                     ProviderType = MusicProviderType.OfficialMetadataAndStreamOnly,
@@ -77,7 +93,7 @@ namespace MusicPlatform.API.Services.Import
                     IsAudioDownloadAuthorized = false,
                     RequiresWrittenAuthorization = false,
                     LicenseNotes = "Official Apple iTunes metadata and streaming/preview links. Audio download is disabled unless admin supplies a licensed audio file.",
-                    Priority = 2
+                    Priority = 4
                 },
                 new MusicProviderConfig
                 {
