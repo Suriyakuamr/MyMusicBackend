@@ -17,7 +17,7 @@ namespace MusicPlatform.API.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "8.0.29")
+                .HasAnnotation("ProductVersion", "8.0.31")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -184,6 +184,9 @@ namespace MusicPlatform.API.Migrations
                     b.Property<bool>("IsDistributionAuthorized")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("IsDownloadPermitted")
+                        .HasColumnType("bit");
+
                     b.Property<bool>("IsDuplicate")
                         .HasColumnType("bit");
 
@@ -204,6 +207,10 @@ namespace MusicPlatform.API.Migrations
                         .HasMaxLength(250)
                         .HasColumnType("nvarchar(250)");
 
+                    b.Property<string>("MissingMetadataFields")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
                     b.Property<string>("MovieName")
                         .IsRequired()
                         .HasMaxLength(250)
@@ -216,6 +223,10 @@ namespace MusicPlatform.API.Migrations
 
                     b.Property<Guid?>("ProviderConfigId")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("ProviderStreamingUrl")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
 
                     b.Property<Guid?>("PublishedSongId")
                         .HasColumnType("uniqueidentifier");
@@ -369,22 +380,36 @@ namespace MusicPlatform.API.Migrations
                     b.Property<int>("AttemptCount")
                         .HasColumnType("int");
 
+                    b.Property<string>("BatchName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
                     b.Property<bool>("CancellationRequested")
                         .HasColumnType("bit");
 
+                    b.Property<int>("CancelledItems")
+                        .HasColumnType("int");
+
                     b.Property<DateTime?>("CompletedAt")
                         .HasColumnType("datetime2");
+
+                    b.Property<int>("CompletedItems")
+                        .HasColumnType("int");
 
                     b.Property<string>("CurrentStep")
                         .IsRequired()
                         .HasMaxLength(150)
                         .HasColumnType("nvarchar(150)");
 
-                    b.Property<Guid>("DiscoveredSongId")
+                    b.Property<Guid?>("DiscoveredSongId")
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<string>("ErrorMessage")
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("FailedItems")
+                        .HasColumnType("int");
 
                     b.Property<int>("MaxRetries")
                         .HasColumnType("int");
@@ -403,6 +428,9 @@ namespace MusicPlatform.API.Migrations
                         .HasMaxLength(40)
                         .HasColumnType("nvarchar(40)");
 
+                    b.Property<int>("TotalItems")
+                        .HasColumnType("int");
+
                     b.Property<string>("TriggeredByAdmin")
                         .HasMaxLength(150)
                         .HasColumnType("nvarchar(150)");
@@ -414,6 +442,129 @@ namespace MusicPlatform.API.Migrations
                     b.HasIndex("Status");
 
                     b.ToTable("ImportJobs");
+                });
+
+            modelBuilder.Entity("MusicPlatform.API.Models.ImportJobItem", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("AttemptCount")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("CancellationRequested")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTime?>("CompletedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("CurrentStep")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)");
+
+                    b.Property<Guid>("DiscoveredSongId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("ErrorMessage")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid>("ImportJobId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("MaxRetries")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ProgressPercent")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("QueuedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("ResultSongId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("StageStatus")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<DateTime?>("StartedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DiscoveredSongId");
+
+                    b.HasIndex("ImportJobId");
+
+                    b.HasIndex("Status");
+
+                    b.ToTable("ImportJobItems");
+                });
+
+            modelBuilder.Entity("MusicPlatform.API.Models.LicenseRecord", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("AuthorizedDownloadUrl")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("DiscoveredSongId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("IsDownloadPermitted")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsRedistributionPermitted")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("LicenseReference")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<string>("LicenseType")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("nvarchar(80)");
+
+                    b.Property<string>("Notes")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("ProviderName")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)");
+
+                    b.Property<string>("ProviderStreamingUrl")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid?>("SongId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("VerifiedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("VerifiedByAdmin")
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DiscoveredSongId");
+
+                    b.ToTable("LicenseRecords");
                 });
 
             modelBuilder.Entity("MusicPlatform.API.Models.Movie", b =>
@@ -595,6 +746,11 @@ namespace MusicPlatform.API.Migrations
                     b.Property<Guid?>("GenreId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<bool>("IsPublished")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(true);
+
                     b.Property<string>("LicenseStatus")
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
@@ -639,6 +795,8 @@ namespace MusicPlatform.API.Migrations
                     b.HasIndex("ChecksumSha256");
 
                     b.HasIndex("GenreId");
+
+                    b.HasIndex("IsPublished");
 
                     b.HasIndex("MovieId");
 
@@ -685,8 +843,36 @@ namespace MusicPlatform.API.Migrations
                     b.HasOne("MusicPlatform.API.Models.DiscoveredSong", "DiscoveredSong")
                         .WithMany("ImportJobs")
                         .HasForeignKey("DiscoveredSongId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("DiscoveredSong");
+                });
+
+            modelBuilder.Entity("MusicPlatform.API.Models.ImportJobItem", b =>
+                {
+                    b.HasOne("MusicPlatform.API.Models.DiscoveredSong", "DiscoveredSong")
+                        .WithMany("ImportJobItems")
+                        .HasForeignKey("DiscoveredSongId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.HasOne("MusicPlatform.API.Models.ImportJob", "ImportJob")
+                        .WithMany("Items")
+                        .HasForeignKey("ImportJobId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("DiscoveredSong");
+
+                    b.Navigation("ImportJob");
+                });
+
+            modelBuilder.Entity("MusicPlatform.API.Models.LicenseRecord", b =>
+                {
+                    b.HasOne("MusicPlatform.API.Models.DiscoveredSong", "DiscoveredSong")
+                        .WithMany("LicenseRecords")
+                        .HasForeignKey("DiscoveredSongId")
+                        .OnDelete(DeleteBehavior.Cascade);
 
                     b.Navigation("DiscoveredSong");
                 });
@@ -749,12 +935,21 @@ namespace MusicPlatform.API.Migrations
 
             modelBuilder.Entity("MusicPlatform.API.Models.DiscoveredSong", b =>
                 {
+                    b.Navigation("ImportJobItems");
+
                     b.Navigation("ImportJobs");
+
+                    b.Navigation("LicenseRecords");
                 });
 
             modelBuilder.Entity("MusicPlatform.API.Models.Genre", b =>
                 {
                     b.Navigation("Songs");
+                });
+
+            modelBuilder.Entity("MusicPlatform.API.Models.ImportJob", b =>
+                {
+                    b.Navigation("Items");
                 });
 
             modelBuilder.Entity("MusicPlatform.API.Models.Movie", b =>

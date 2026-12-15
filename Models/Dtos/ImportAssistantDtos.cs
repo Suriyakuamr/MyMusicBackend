@@ -6,6 +6,9 @@ namespace MusicPlatform.API.Models.Dtos
     public class DiscoveryQuery
     {
         public string? Query { get; set; }
+        public string? Title { get; set; }
+        public string? Artist { get; set; }
+        public string? Album { get; set; }
         public string? MovieName { get; set; }
         public string? Singer { get; set; }
         public string? MusicDirector { get; set; }
@@ -14,6 +17,8 @@ namespace MusicPlatform.API.Models.Dtos
         public bool ThisWeekOnly { get; set; }
         public string? Language { get; set; } = "Tamil";
         public Guid? ProviderConfigId { get; set; }
+        public int Page { get; set; } = 1;
+        public int PageSize { get; set; } = 25;
         public int Limit { get; set; } = 25;
     }
 
@@ -34,10 +39,12 @@ namespace MusicPlatform.API.Models.Dtos
         public string? Genre { get; set; }
         public string? ArtworkUrl { get; set; }
         public string? AuthorizedAudioSourceUrl { get; set; }
+        public string? ProviderStreamingUrl { get; set; }
         public string? AudioFormat { get; set; }
         public double? EstimatedDuration { get; set; }
         public bool IsDistributionAuthorized { get; set; }
-        public string LicenseStatus { get; set; } = "RightsVerificationPending";
+        public bool IsDownloadPermitted { get; set; }
+        public string LicenseStatus { get; set; } = "AwaitingLicenseValidation";
         public string? LicenseReference { get; set; }
     }
 
@@ -56,7 +63,11 @@ namespace MusicPlatform.API.Models.Dtos
         public int AlreadyInCatalogDuplicates { get; set; }
         public int AuthorizedForImport { get; set; }
         public int PendingRightsVerification { get; set; }
+        public int StreamOnlyCount { get; set; }
         public int ValidationFailed { get; set; }
+        public int Page { get; set; } = 1;
+        public int PageSize { get; set; } = 25;
+        public int TotalPages { get; set; } = 1;
         public List<string> ProviderMessages { get; set; } = new();
         public List<DiscoveredSong> Songs { get; set; } = new();
     }
@@ -71,6 +82,29 @@ namespace MusicPlatform.API.Models.Dtos
         public string? Reason { get; set; }
     }
 
+    public class BulkImportRequest
+    {
+        public List<Guid> DiscoveredSongIds { get; set; } = new();
+        public string? BatchName { get; set; }
+        public bool AutoPublishAfterImport { get; set; } = false;
+        public bool ApproveUpdateExistingForDuplicates { get; set; } = false;
+    }
+
+    public class UpdateMetadataRequest
+    {
+        public string Title { get; set; } = string.Empty;
+        public string? Singer { get; set; }
+        public string? MusicDirector { get; set; }
+        public string? Lyricist { get; set; }
+        public string? MovieName { get; set; }
+        public string? AlbumName { get; set; }
+        public string? Language { get; set; }
+        public int? ReleaseYear { get; set; }
+        public string? Genre { get; set; }
+        public string? ArtworkUrl { get; set; }
+        public double? EstimatedDuration { get; set; }
+    }
+
     public class ApprovalRequest
     {
         public bool VerifyDistributionRights { get; set; } = true;
@@ -78,6 +112,7 @@ namespace MusicPlatform.API.Models.Dtos
         public string? AuthorizedAudioSourceUrl { get; set; }
         public bool ApproveUpdateExisting { get; set; } = false;
         public bool AutoQueueImport { get; set; } = false;
+        public bool PublishImmediately { get; set; } = true;
     }
 
     public class RejectionRequest
@@ -112,6 +147,7 @@ namespace MusicPlatform.API.Models.Dtos
     {
         public string Message { get; set; } = string.Empty;
         public string? SessionId { get; set; } = "default";
+        public List<Guid>? SelectedSongIds { get; set; }
     }
 
     public class AdminChatResponse
@@ -130,8 +166,10 @@ namespace MusicPlatform.API.Models.Dtos
         public int AlreadyExistCount { get; set; }
         public int AuthorizedCount { get; set; }
         public int RequireApprovalCount { get; set; }
+        public int PendingPublishCount { get; set; }
         public int QueuedCount { get; set; }
         public int UploadedCount { get; set; }
+        public int PublishedCount { get; set; }
         public int FailedCount { get; set; }
         public List<string> FailureReasons { get; set; } = new();
     }

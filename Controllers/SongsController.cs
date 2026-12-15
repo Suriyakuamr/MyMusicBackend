@@ -82,6 +82,7 @@ namespace MusicPlatform.API.Controllers
                 ChecksumSha256 = s.ChecksumSha256,
                 SourceName = s.SourceName,
                 LicenseStatus = s.LicenseStatus,
+                IsPublished = s.IsPublished,
                 ArtistId = s.ArtistId,
                 AlbumId = s.AlbumId,
                 MovieId = s.MovieId,
@@ -95,6 +96,7 @@ namespace MusicPlatform.API.Controllers
             if (!_cache.TryGetValue(AllSongsCacheKey, out List<Song>? songs))
             {
                 songs = await _context.Songs
+                    .Where(s => s.IsPublished)
                     .OrderByDescending(s => s.CreatedAt)
                     .ToListAsync();
 
@@ -216,6 +218,7 @@ namespace MusicPlatform.API.Controllers
                     ChecksumSha256 = checksumSha256,
                     SourceName = "Manual Upload",
                     LicenseStatus = "ManualUpload",
+                    IsPublished = true,
                     CreatedAt = DateTime.UtcNow
                 };
 

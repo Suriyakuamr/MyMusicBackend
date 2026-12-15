@@ -26,6 +26,7 @@ namespace MusicPlatform.API.Models
         public string? ChecksumSha256 { get; set; }
         public string? SourceName { get; set; }
         public string? LicenseStatus { get; set; }
+        public bool IsPublished { get; set; } = true;
 
         public Guid? ArtistId { get; set; }
         public Guid? AlbumId { get; set; }

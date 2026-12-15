@@ -58,12 +58,14 @@ builder.Services.AddAuthorization(options =>
 
 // Configure AI Music Import Assistant services & background worker
 builder.Services.AddScoped<IDuplicateDetectionService, DuplicateDetectionService>();
+builder.Services.AddScoped<IAiMetadataEnrichmentService, AiMetadataEnrichmentService>();
 builder.Services.AddScoped<IMusicDiscoveryService, MusicDiscoveryService>();
 builder.Services.AddScoped<IAiImportChatbotService, AiImportChatbotService>();
 
 builder.Services.AddScoped<LocalAuthorizedCatalogProvider>();
 builder.Services.AddScoped<IMusicDiscoveryProvider>(sp => sp.GetRequiredService<LocalAuthorizedCatalogProvider>());
 builder.Services.AddScoped<IAuthorizedAudioProvider>(sp => sp.GetRequiredService<LocalAuthorizedCatalogProvider>());
+builder.Services.AddScoped<IMusicDiscoveryProvider, ITunesSearchDiscoveryProvider>();
 builder.Services.AddScoped<IMusicDiscoveryProvider, MassTamilanReferenceDiscoveryProvider>();
 builder.Services.AddScoped<IMusicDiscoveryProvider, ConfigurableFeedDiscoveryProvider>();
 

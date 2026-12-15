@@ -22,7 +22,9 @@ namespace MusicPlatform.API.Data
         public DbSet<MusicProviderConfig> MusicProviderConfigs { get; set; } = null!;
         public DbSet<DiscoveredSong> DiscoveredSongs { get; set; } = null!;
         public DbSet<ImportJob> ImportJobs { get; set; } = null!;
+        public DbSet<ImportJobItem> ImportJobItems { get; set; } = null!;
         public DbSet<ImportHistoryLog> ImportHistoryLogs { get; set; } = null!;
+        public DbSet<LicenseRecord> LicenseRecords { get; set; } = null!;
         public DbSet<ChatSessionMessage> ChatSessionMessages { get; set; } = null!;
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -46,8 +48,10 @@ namespace MusicPlatform.API.Data
                 entity.Property(e => e.ChecksumSha256).HasMaxLength(64);
                 entity.Property(e => e.SourceName).HasMaxLength(150);
                 entity.Property(e => e.LicenseStatus).HasMaxLength(100);
+                entity.Property(e => e.IsPublished).HasDefaultValue(true);
 
                 entity.HasIndex(e => e.ChecksumSha256);
+                entity.HasIndex(e => e.IsPublished);
 
                 entity.HasOne(e => e.ArtistProfile)
                       .WithMany(a => a.Songs)
@@ -145,6 +149,8 @@ namespace MusicPlatform.API.Data
                 entity.Property(e => e.Status).HasConversion<string>().HasMaxLength(50);
                 entity.Property(e => e.LicenseStatus).HasMaxLength(100);
                 entity.Property(e => e.FileChecksumSha256).HasMaxLength(64);
+                entity.Property(e => e.ProviderStreamingUrl).HasMaxLength(1000);
+                entity.Property(e => e.MissingMetadataFields).HasMaxLength(500);
                 entity.HasIndex(e => e.Status);
                 entity.HasIndex(e => new { e.SourceName, e.ExternalSourceId });
 
@@ -157,6 +163,7 @@ namespace MusicPlatform.API.Data
             modelBuilder.Entity<ImportJob>(entity =>
             {
                 entity.HasKey(e => e.Id);
+                entity.Property(e => e.BatchName).IsRequired().HasMaxLength(200);
                 entity.Property(e => e.Status).HasConversion<string>().HasMaxLength(40);
                 entity.Property(e => e.CurrentStep).HasMaxLength(150);
                 entity.Property(e => e.TriggeredByAdmin).HasMaxLength(150);
@@ -164,6 +171,41 @@ namespace MusicPlatform.API.Data
 
                 entity.HasOne(e => e.DiscoveredSong)
                       .WithMany(d => d.ImportJobs)
+                      .HasForeignKey(e => e.DiscoveredSongId)
+                      .IsRequired(false)
+                      .OnDelete(DeleteBehavior.SetNull);
+            });
+
+            modelBuilder.Entity<ImportJobItem>(entity =>
+            {
+                entity.HasKey(e => e.Id);
+                entity.Property(e => e.Status).HasConversion<string>().HasMaxLength(40);
+                entity.Property(e => e.StageStatus).HasConversion<string>().HasMaxLength(50);
+                entity.Property(e => e.CurrentStep).HasMaxLength(150);
+                entity.HasIndex(e => e.Status);
+
+                entity.HasOne(e => e.ImportJob)
+                      .WithMany(j => j.Items)
+                      .HasForeignKey(e => e.ImportJobId)
+                      .OnDelete(DeleteBehavior.Cascade);
+
+                entity.HasOne(e => e.DiscoveredSong)
+                      .WithMany(d => d.ImportJobItems)
+                      .HasForeignKey(e => e.DiscoveredSongId)
+                      .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<LicenseRecord>(entity =>
+            {
+                entity.HasKey(e => e.Id);
+                entity.Property(e => e.ProviderName).IsRequired().HasMaxLength(150);
+                entity.Property(e => e.LicenseType).IsRequired().HasMaxLength(80);
+                entity.Property(e => e.LicenseReference).HasMaxLength(300);
+                entity.Property(e => e.VerifiedByAdmin).HasMaxLength(150);
+                entity.HasIndex(e => e.DiscoveredSongId);
+
+                entity.HasOne(e => e.DiscoveredSong)
+                      .WithMany(d => d.LicenseRecords)
                       .HasForeignKey(e => e.DiscoveredSongId)
                       .OnDelete(DeleteBehavior.Cascade);
             });

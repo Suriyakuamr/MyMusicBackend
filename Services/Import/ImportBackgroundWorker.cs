@@ -18,20 +18,41 @@ using System.Threading.Tasks;
 
 namespace MusicPlatform.API.Services.Import
 {
+    public class QueueItemRequest
+    {
+        public Guid ItemId { get; set; }
+        public bool AutoPublish { get; set; }
+    }
+
     public interface IImportQueueService
     {
-        Task<(bool Enqueued, string Message, ImportJob? Job)> EnqueueSongImportAsync(Guid discoveredSongId, string adminIdentity, CancellationToken ct = default);
-        Task EnqueueExistingJobIdAsync(Guid jobId, CancellationToken ct = default);
+        Task<(bool Enqueued, string Message, ImportJob? Job)> EnqueueSongImportAsync(
+            Guid discoveredSongId,
+            string adminIdentity,
+            bool autoPublish = false,
+            CancellationToken ct = default);
+
+        Task<(bool Enqueued, string Message, ImportJob? Job)> EnqueueBulkImportAsync(
+            IReadOnlyList<Guid> discoveredSongIds,
+            string batchName,
+            string adminIdentity,
+            bool autoPublish = false,
+            bool approveUpdateExisting = false,
+            CancellationToken ct = default);
+
         Task<(bool Cancelled, string Message)> CancelJobAsync(Guid jobId, string adminIdentity, CancellationToken ct = default);
         Task<(bool Requeued, string Message, ImportJob? Job)> RetryJobAsync(Guid jobId, string adminIdentity, CancellationToken ct = default);
-        ChannelReader<Guid> Reader { get; }
-        CancellationTokenSource RegisterJobCancellation(Guid jobId, CancellationToken hostToken);
-        void UnregisterJobCancellation(Guid jobId);
+        Task<(bool Requeued, string Message, ImportJobItem? Item)> RetryJobItemAsync(Guid itemId, string adminIdentity, CancellationToken ct = default);
+
+        Task EnqueueExistingItemAsync(QueueItemRequest request, CancellationToken ct = default);
+        ChannelReader<QueueItemRequest> Reader { get; }
+        CancellationTokenSource RegisterItemCancellation(Guid itemId, CancellationToken hostToken);
+        void UnregisterItemCancellation(Guid itemId);
     }
 
     public class ImportQueueService : IImportQueueService
     {
-        private readonly Channel<Guid> _channel;
+        private readonly Channel<QueueItemRequest> _channel;
         private readonly IServiceScopeFactory _scopeFactory;
         private readonly ILogger<ImportQueueService> _logger;
         private readonly ConcurrentDictionary<Guid, CancellationTokenSource> _activeCancellations = new();
@@ -40,94 +61,147 @@ namespace MusicPlatform.API.Services.Import
         {
             _scopeFactory = scopeFactory;
             _logger = logger;
-            _channel = Channel.CreateUnbounded<Guid>(new UnboundedChannelOptions
+            _channel = Channel.CreateUnbounded<QueueItemRequest>(new UnboundedChannelOptions
             {
                 SingleReader = true,
                 SingleWriter = false
             });
         }
 
-        public ChannelReader<Guid> Reader => _channel.Reader;
+        public ChannelReader<QueueItemRequest> Reader => _channel.Reader;
 
-        public async Task EnqueueExistingJobIdAsync(Guid jobId, CancellationToken ct = default)
+        public async Task EnqueueExistingItemAsync(QueueItemRequest request, CancellationToken ct = default)
         {
-            await _channel.Writer.WriteAsync(jobId, ct);
+            await _channel.Writer.WriteAsync(request, ct);
         }
 
-        public CancellationTokenSource RegisterJobCancellation(Guid jobId, CancellationToken hostToken)
+        public CancellationTokenSource RegisterItemCancellation(Guid itemId, CancellationToken hostToken)
         {
             var cts = CancellationTokenSource.CreateLinkedTokenSource(hostToken);
-            _activeCancellations[jobId] = cts;
+            _activeCancellations[itemId] = cts;
             return cts;
         }
 
-        public void UnregisterJobCancellation(Guid jobId)
+        public void UnregisterItemCancellation(Guid itemId)
         {
-            if (_activeCancellations.TryRemove(jobId, out var cts))
+            if (_activeCancellations.TryRemove(itemId, out var cts))
             {
                 cts.Dispose();
             }
         }
 
-        public async Task<(bool Enqueued, string Message, ImportJob? Job)> EnqueueSongImportAsync(
+        public Task<(bool Enqueued, string Message, ImportJob? Job)> EnqueueSongImportAsync(
             Guid discoveredSongId,
             string adminIdentity,
+            bool autoPublish = false,
             CancellationToken ct = default)
         {
+            return EnqueueBulkImportAsync(
+                new[] { discoveredSongId },
+                "Single Song Import",
+                adminIdentity,
+                autoPublish,
+                false,
+                ct);
+        }
+
+        public async Task<(bool Enqueued, string Message, ImportJob? Job)> EnqueueBulkImportAsync(
+            IReadOnlyList<Guid> discoveredSongIds,
+            string batchName,
+            string adminIdentity,
+            bool autoPublish = false,
+            bool approveUpdateExisting = false,
+            CancellationToken ct = default)
+        {
+            var distinctIds = discoveredSongIds?.Distinct().ToList() ?? new List<Guid>();
+            if (distinctIds.Count == 0)
+                return (false, "No songs selected for import.", null);
+
             using var scope = _scopeFactory.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<MusicDbContext>();
 
-            var discovered = await db.DiscoveredSongs.FindAsync(new object[] { discoveredSongId }, ct);
-            if (discovered == null)
-                return (false, "Discovered song record not found.", null);
+            var songs = await db.DiscoveredSongs
+                .Where(d => distinctIds.Contains(d.Id))
+                .ToListAsync(ct);
 
-            if (!discovered.IsDistributionAuthorized || string.IsNullOrWhiteSpace(discovered.AuthorizedAudioSourceUrl))
-                return (false, $"Cannot import '{discovered.Title}': distribution authorization is not verified.", null);
+            if (songs.Count == 0)
+                return (false, "Selected songs were not found.", null);
 
-            if (discovered.Status != ImportSongStatus.Approved)
-                return (false, $"Cannot import '{discovered.Title}': song must be Approved first (current status: {discovered.Status}).", null);
+            // Prevent duplicate concurrent active jobs for the same discovered songs
+            var activeSongIds = await db.ImportJobItems
+                .Where(i => distinctIds.Contains(i.DiscoveredSongId) &&
+                            (i.Status == ImportJobStatus.Queued || i.Status == ImportJobStatus.Processing))
+                .Select(i => i.DiscoveredSongId)
+                .ToListAsync(ct);
 
-            // Prevent duplicate concurrent imports for the same discovered song
-            var activeJobExists = await db.ImportJobs.AnyAsync(j =>
-                j.DiscoveredSongId == discoveredSongId &&
-                (j.Status == ImportJobStatus.Queued || j.Status == ImportJobStatus.Processing), ct);
+            var candidateSongs = songs.Where(s => !activeSongIds.Contains(s.Id)).ToList();
+            if (candidateSongs.Count == 0)
+                return (false, "All selected songs already have queued or running import jobs.", null);
 
-            if (activeJobExists)
-                return (false, $"An import job is already queued or running for '{discovered.Title}'.", null);
-
-            var job = new ImportJob
+            var batchJob = new ImportJob
             {
                 Id = Guid.NewGuid(),
-                DiscoveredSongId = discoveredSongId,
+                BatchName = string.IsNullOrWhiteSpace(batchName) ? $"Bulk Import ({candidateSongs.Count} songs)" : batchName.Trim(),
+                DiscoveredSongId = candidateSongs.Count == 1 ? candidateSongs[0].Id : null,
                 Status = ImportJobStatus.Queued,
+                TotalItems = candidateSongs.Count,
                 ProgressPercent = 0,
-                CurrentStep = "Queued for background import",
-                AttemptCount = 0,
+                CurrentStep = $"Queued {candidateSongs.Count} song(s)",
                 MaxRetries = 3,
                 TriggeredByAdmin = adminIdentity,
                 QueuedAt = DateTime.UtcNow
             };
 
-            db.ImportJobs.Add(job);
-            db.ImportHistoryLogs.Add(new ImportHistoryLog
+            db.ImportJobs.Add(batchJob);
+
+            var queuedRequests = new List<QueueItemRequest>();
+            foreach (var song in candidateSongs)
             {
-                Id = Guid.NewGuid(),
-                DiscoveredSongId = discoveredSongId,
-                ImportJobId = job.Id,
-                SongTitle = discovered.Title,
-                Action = "ImportQueued",
-                AdminIdentity = adminIdentity,
-                SourceInfo = discovered.SourceName,
-                RightsVerificationStatus = discovered.LicenseStatus,
-                FinalStatus = "Queued",
-                Details = "Background import job queued."
-            });
+                if (approveUpdateExisting && song.IsDuplicate)
+                {
+                    song.UpdateExistingRequested = true;
+                }
+
+                var item = new ImportJobItem
+                {
+                    Id = Guid.NewGuid(),
+                    ImportJobId = batchJob.Id,
+                    DiscoveredSongId = song.Id,
+                    Status = ImportJobStatus.Queued,
+                    StageStatus = song.Status,
+                    ProgressPercent = 0,
+                    CurrentStep = "Queued",
+                    MaxRetries = 3,
+                    QueuedAt = DateTime.UtcNow
+                };
+
+                db.ImportJobItems.Add(item);
+                queuedRequests.Add(new QueueItemRequest { ItemId = item.Id, AutoPublish = autoPublish });
+
+                db.ImportHistoryLogs.Add(new ImportHistoryLog
+                {
+                    Id = Guid.NewGuid(),
+                    DiscoveredSongId = song.Id,
+                    ImportJobId = batchJob.Id,
+                    SongTitle = song.Title,
+                    Action = "ImportQueued",
+                    AdminIdentity = adminIdentity,
+                    SourceInfo = song.SourceName,
+                    RightsVerificationStatus = song.LicenseStatus,
+                    FinalStatus = "Queued",
+                    Details = $"Added to batch '{batchJob.BatchName}'."
+                });
+            }
 
             await db.SaveChangesAsync(ct);
-            await _channel.Writer.WriteAsync(job.Id, ct);
 
-            _logger.LogInformation("Queued import job {JobId} for '{Title}' by {Admin}", job.Id, discovered.Title, adminIdentity);
-            return (true, $"Queued import job for '{discovered.Title}'.", job);
+            foreach (var req in queuedRequests)
+            {
+                await _channel.Writer.WriteAsync(req, ct);
+            }
+
+            _logger.LogInformation("Queued batch job {JobId} with {Count} items by {Admin}", batchJob.Id, queuedRequests.Count, adminIdentity);
+            return (true, $"Queued {queuedRequests.Count} song(s) in background batch '{batchJob.BatchName}'.", batchJob);
         }
 
         public async Task<(bool Cancelled, string Message)> CancelJobAsync(Guid jobId, string adminIdentity, CancellationToken ct = default)
@@ -136,7 +210,8 @@ namespace MusicPlatform.API.Services.Import
             var db = scope.ServiceProvider.GetRequiredService<MusicDbContext>();
 
             var job = await db.ImportJobs
-                .Include(j => j.DiscoveredSong)
+                .Include(j => j.Items)
+                .ThenInclude(i => i.DiscoveredSong)
                 .FirstOrDefaultAsync(j => j.Id == jobId, ct);
 
             if (job == null) return (false, "Import job not found.");
@@ -146,34 +221,34 @@ namespace MusicPlatform.API.Services.Import
 
             job.CancellationRequested = true;
 
-            if (job.Status == ImportJobStatus.Queued)
+            foreach (var item in job.Items.Where(i => i.Status == ImportJobStatus.Queued || i.Status == ImportJobStatus.Processing))
             {
-                job.Status = ImportJobStatus.Cancelled;
-                job.CurrentStep = "Cancelled by administrator";
-                job.CompletedAt = DateTime.UtcNow;
-                if (job.DiscoveredSong != null && job.DiscoveredSong.Status == ImportSongStatus.Importing)
+                item.CancellationRequested = true;
+                if (item.Status == ImportJobStatus.Queued)
                 {
-                    job.DiscoveredSong.Status = ImportSongStatus.Approved;
+                    item.Status = ImportJobStatus.Cancelled;
+                    item.CurrentStep = "Cancelled by administrator";
+                    item.CompletedAt = DateTime.UtcNow;
+                }
+                if (_activeCancellations.TryGetValue(item.Id, out var activeCts))
+                {
+                    activeCts.Cancel();
                 }
             }
 
-            if (_activeCancellations.TryGetValue(jobId, out var activeCts))
-            {
-                activeCts.Cancel();
-            }
+            RecalculateBatchAggregate(job);
 
             db.ImportHistoryLogs.Add(new ImportHistoryLog
             {
                 Id = Guid.NewGuid(),
-                DiscoveredSongId = job.DiscoveredSongId,
                 ImportJobId = job.Id,
-                SongTitle = job.DiscoveredSong?.Title ?? "Unknown",
+                SongTitle = job.BatchName,
                 Action = "Cancelled",
                 AdminIdentity = adminIdentity,
-                SourceInfo = job.DiscoveredSong?.SourceName ?? "",
-                RightsVerificationStatus = job.DiscoveredSong?.LicenseStatus ?? "",
+                SourceInfo = "Batch Queue",
+                RightsVerificationStatus = "N/A",
                 FinalStatus = "Cancelled",
-                Details = "Job cancellation requested by administrator."
+                Details = "Batch cancellation requested by administrator."
             });
 
             await db.SaveChangesAsync(ct);
@@ -185,26 +260,150 @@ namespace MusicPlatform.API.Services.Import
             using var scope = _scopeFactory.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<MusicDbContext>();
 
-            var oldJob = await db.ImportJobs
-                .Include(j => j.DiscoveredSong)
+            var job = await db.ImportJobs
+                .Include(j => j.Items)
+                .ThenInclude(i => i.DiscoveredSong)
                 .FirstOrDefaultAsync(j => j.Id == jobId, ct);
 
-            if (oldJob == null || oldJob.DiscoveredSong == null)
-                return (false, "Import job not found.", null);
+            if (job == null) return (false, "Import job not found.", null);
 
-            if (oldJob.Status != ImportJobStatus.Failed && oldJob.Status != ImportJobStatus.Cancelled)
-                return (false, $"Only Failed or Cancelled jobs can be retried (current status: {oldJob.Status}).", null);
+            // Retry ONLY failed or cancelled items — never reprocess already Completed items!
+            var failedItems = job.Items
+                .Where(i => i.Status == ImportJobStatus.Failed || i.Status == ImportJobStatus.Cancelled)
+                .ToList();
 
-            var song = oldJob.DiscoveredSong;
-            if (!song.IsDistributionAuthorized)
-                return (false, $"Cannot retry '{song.Title}': distribution authorization is not verified.", null);
+            if (failedItems.Count == 0)
+                return (false, "No failed or cancelled items remain in this batch to retry.", job);
 
-            song.Status = ImportSongStatus.Approved;
-            song.UpdatedAt = DateTime.UtcNow;
+            job.Status = ImportJobStatus.Queued;
+            job.CancellationRequested = false;
+            job.CurrentStep = $"Retrying {failedItems.Count} failed item(s)";
+            job.CompletedAt = null;
+            job.ErrorMessage = null;
+
+            var retryRequests = new List<QueueItemRequest>();
+            foreach (var item in failedItems)
+            {
+                item.Status = ImportJobStatus.Queued;
+                item.CancellationRequested = false;
+                item.ErrorMessage = null;
+                item.ProgressPercent = 0;
+                item.CurrentStep = "Queued for retry";
+                item.CompletedAt = null;
+
+                if (item.DiscoveredSong != null)
+                {
+                    item.DiscoveredSong.Status = item.DiscoveredSong.IsDistributionAuthorized
+                        ? ImportSongStatus.AudioAvailable
+                        : ImportSongStatus.AwaitingLicenseValidation;
+                    item.DiscoveredSong.UpdatedAt = DateTime.UtcNow;
+                }
+
+                db.ImportHistoryLogs.Add(new ImportHistoryLog
+                {
+                    Id = Guid.NewGuid(),
+                    DiscoveredSongId = item.DiscoveredSongId,
+                    ImportJobId = job.Id,
+                    SongTitle = item.DiscoveredSong?.Title ?? "Unknown",
+                    Action = "Retried",
+                    AdminIdentity = adminIdentity,
+                    SourceInfo = item.DiscoveredSong?.SourceName ?? "",
+                    RightsVerificationStatus = item.DiscoveredSong?.LicenseStatus ?? "",
+                    FinalStatus = "Queued",
+                    Details = "Failed item queued for retry without reprocessing succeeded items."
+                });
+
+                retryRequests.Add(new QueueItemRequest { ItemId = item.Id, AutoPublish = false });
+            }
+
+            RecalculateBatchAggregate(job);
             await db.SaveChangesAsync(ct);
 
-            var result = await EnqueueSongImportAsync(song.Id, adminIdentity, ct);
-            return (result.Enqueued, result.Message, result.Job);
+            foreach (var req in retryRequests)
+            {
+                await _channel.Writer.WriteAsync(req, ct);
+            }
+
+            return (true, $"Retrying {failedItems.Count} failed item(s) without reprocessing completed tracks.", job);
+        }
+
+        public async Task<(bool Requeued, string Message, ImportJobItem? Item)> RetryJobItemAsync(Guid itemId, string adminIdentity, CancellationToken ct = default)
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<MusicDbContext>();
+
+            var item = await db.ImportJobItems
+                .Include(i => i.ImportJob)
+                .ThenInclude(j => j!.Items)
+                .Include(i => i.DiscoveredSong)
+                .FirstOrDefaultAsync(i => i.Id == itemId, ct);
+
+            if (item == null) return (false, "Import job item not found.", null);
+            if (item.Status != ImportJobStatus.Failed && item.Status != ImportJobStatus.Cancelled)
+                return (false, $"Item cannot be retried from status {item.Status}.", item);
+
+            item.Status = ImportJobStatus.Queued;
+            item.CancellationRequested = false;
+            item.ErrorMessage = null;
+            item.ProgressPercent = 0;
+            item.CurrentStep = "Queued for retry";
+            item.CompletedAt = null;
+
+            if (item.ImportJob != null)
+            {
+                item.ImportJob.Status = ImportJobStatus.Queued;
+                item.ImportJob.CompletedAt = null;
+                RecalculateBatchAggregate(item.ImportJob);
+            }
+
+            await db.SaveChangesAsync(ct);
+            await _channel.Writer.WriteAsync(new QueueItemRequest { ItemId = item.Id, AutoPublish = false }, ct);
+            return (true, $"Retrying '{item.DiscoveredSong?.Title ?? itemId.ToString()}'.", item);
+        }
+
+        public static void RecalculateBatchAggregate(ImportJob job)
+        {
+            if (job.Items == null || job.Items.Count == 0) return;
+
+            job.TotalItems = job.Items.Count;
+            job.CompletedItems = job.Items.Count(i => i.Status == ImportJobStatus.Completed);
+            job.FailedItems = job.Items.Count(i => i.Status == ImportJobStatus.Failed);
+            job.CancelledItems = job.Items.Count(i => i.Status == ImportJobStatus.Cancelled);
+
+            int pendingOrActive = job.Items.Count(i => i.Status == ImportJobStatus.Queued || i.Status == ImportJobStatus.Processing);
+            job.ProgressPercent = (int)Math.Round(job.Items.Average(i => i.ProgressPercent));
+
+            if (pendingOrActive > 0)
+            {
+                job.Status = job.Items.Any(i => i.Status == ImportJobStatus.Processing)
+                    ? ImportJobStatus.Processing
+                    : ImportJobStatus.Queued;
+                job.CurrentStep = $"Processed {job.CompletedItems + job.FailedItems}/{job.TotalItems} item(s)";
+            }
+            else
+            {
+                job.CompletedAt ??= DateTime.UtcNow;
+                if (job.CancelledItems == job.TotalItems)
+                {
+                    job.Status = ImportJobStatus.Cancelled;
+                    job.CurrentStep = "Cancelled";
+                }
+                else if (job.FailedItems == job.TotalItems)
+                {
+                    job.Status = ImportJobStatus.Failed;
+                    job.CurrentStep = $"All {job.TotalItems} item(s) failed";
+                }
+                else if (job.FailedItems > 0 || job.CancelledItems > 0)
+                {
+                    job.Status = ImportJobStatus.PartiallyCompleted;
+                    job.CurrentStep = $"{job.CompletedItems} imported, {job.FailedItems} failed";
+                }
+                else
+                {
+                    job.Status = ImportJobStatus.Completed;
+                    job.CurrentStep = $"Completed all {job.TotalItems} item(s)";
+                }
+            }
         }
     }
 
@@ -230,121 +429,132 @@ namespace MusicPlatform.API.Services.Import
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             _logger.LogInformation("AudioImportWorker background pipeline started.");
+            await RecoverPendingItemsAsync(stoppingToken);
 
-            // Recover any queued jobs left over from previous app restart
-            await RecoverPendingJobsAsync(stoppingToken);
-
-            await foreach (var jobId in _queueService.Reader.ReadAllAsync(stoppingToken))
+            await foreach (var req in _queueService.Reader.ReadAllAsync(stoppingToken))
             {
-                using var cts = _queueService.RegisterJobCancellation(jobId, stoppingToken);
+                using var cts = _queueService.RegisterItemCancellation(req.ItemId, stoppingToken);
                 try
                 {
-                    await ProcessJobAsync(jobId, cts.Token);
+                    await ProcessItemAsync(req, cts.Token);
                 }
                 catch (OperationCanceledException)
                 {
-                    _logger.LogWarning("Import job {JobId} was cancelled.", jobId);
+                    _logger.LogWarning("Import item {ItemId} was cancelled.", req.ItemId);
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogError(ex, "Unhandled exception while processing import job {JobId}", jobId);
+                    _logger.LogError(ex, "Unhandled exception while processing import item {ItemId}", req.ItemId);
                 }
                 finally
                 {
-                    _queueService.UnregisterJobCancellation(jobId);
+                    _queueService.UnregisterItemCancellation(req.ItemId);
                 }
             }
         }
 
-        private async Task RecoverPendingJobsAsync(CancellationToken stoppingToken)
+        private async Task RecoverPendingItemsAsync(CancellationToken stoppingToken)
         {
             try
             {
                 using var scope = _scopeFactory.CreateScope();
                 var db = scope.ServiceProvider.GetRequiredService<MusicDbContext>();
 
-                var stuckOrQueued = await db.ImportJobs
-                    .Where(j => j.Status == ImportJobStatus.Queued || j.Status == ImportJobStatus.Processing)
-                    .OrderBy(j => j.QueuedAt)
+                var stuckItems = await db.ImportJobItems
+                    .Where(i => i.Status == ImportJobStatus.Queued || i.Status == ImportJobStatus.Processing)
+                    .OrderBy(i => i.QueuedAt)
                     .ToListAsync(stoppingToken);
 
-                foreach (var job in stuckOrQueued)
+                foreach (var item in stuckItems)
                 {
-                    if (job.Status == ImportJobStatus.Processing)
+                    if (item.Status == ImportJobStatus.Processing)
                     {
-                        job.Status = ImportJobStatus.Queued;
-                        job.CurrentStep = "Re-queued after server restart";
+                        item.Status = ImportJobStatus.Queued;
+                        item.CurrentStep = "Re-queued after server restart";
                     }
                     await db.SaveChangesAsync(stoppingToken);
-                    await _queueService.EnqueueExistingJobIdAsync(job.Id, stoppingToken);
+                    await _queueService.EnqueueExistingItemAsync(new QueueItemRequest { ItemId = item.Id, AutoPublish = false }, stoppingToken);
                 }
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Could not recover pending import jobs on startup (database may not be migrated yet).");
+                _logger.LogWarning(ex, "Could not recover pending import items on startup.");
             }
         }
 
-        private async Task ProcessJobAsync(Guid jobId, CancellationToken ct)
+        private async Task ProcessItemAsync(QueueItemRequest req, CancellationToken ct)
         {
             using var scope = _scopeFactory.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<MusicDbContext>();
             var storageService = scope.ServiceProvider.GetRequiredService<IR2StorageService>();
             var duplicateService = scope.ServiceProvider.GetRequiredService<IDuplicateDetectionService>();
+            var metadataEnrichment = scope.ServiceProvider.GetRequiredService<IAiMetadataEnrichmentService>();
             var audioProviders = scope.ServiceProvider.GetServices<IAuthorizedAudioProvider>();
             var httpClientFactory = scope.ServiceProvider.GetRequiredService<IHttpClientFactory>();
             var localCatalogProvider = scope.ServiceProvider.GetRequiredService<LocalAuthorizedCatalogProvider>();
 
-            var job = await db.ImportJobs
-                .Include(j => j.DiscoveredSong)
+            var item = await db.ImportJobItems
+                .Include(i => i.ImportJob)
+                .ThenInclude(j => j!.Items)
+                .Include(i => i.DiscoveredSong)
                 .ThenInclude(d => d!.ProviderConfig)
-                .FirstOrDefaultAsync(j => j.Id == jobId, ct);
+                .FirstOrDefaultAsync(i => i.Id == req.ItemId, ct);
 
-            if (job == null || job.DiscoveredSong == null) return;
-            if (job.CancellationRequested || job.Status == ImportJobStatus.Cancelled)
+            if (item == null || item.DiscoveredSong == null || item.ImportJob == null) return;
+
+            var job = item.ImportJob;
+            var songRecord = item.DiscoveredSong;
+            var adminId = job.TriggeredByAdmin ?? songRecord.ApprovedByAdmin ?? "system";
+
+            if (item.CancellationRequested || job.CancellationRequested || item.Status == ImportJobStatus.Cancelled)
             {
-                job.Status = ImportJobStatus.Cancelled;
-                job.CompletedAt = DateTime.UtcNow;
+                item.Status = ImportJobStatus.Cancelled;
+                item.CompletedAt = DateTime.UtcNow;
+                ImportQueueService.RecalculateBatchAggregate(job);
                 await db.SaveChangesAsync(ct);
                 return;
             }
 
-            var songRecord = job.DiscoveredSong;
-            var adminId = job.TriggeredByAdmin ?? songRecord.ApprovedByAdmin ?? "system";
-
-            async Task UpdateProgressAsync(int percent, string step)
+            async Task UpdateProgressAsync(int percent, string step, ImportSongStatus stage)
             {
                 ct.ThrowIfCancellationRequested();
-                job.ProgressPercent = percent;
-                job.CurrentStep = step;
+                item.ProgressPercent = percent;
+                item.CurrentStep = step;
+                item.StageStatus = stage;
+                songRecord.Status = stage;
+                songRecord.UpdatedAt = DateTime.UtcNow;
+                ImportQueueService.RecalculateBatchAggregate(job);
                 await db.SaveChangesAsync(ct);
             }
 
             try
             {
-                job.Status = ImportJobStatus.Processing;
-                job.StartedAt = DateTime.UtcNow;
-                job.AttemptCount++;
-                songRecord.Status = ImportSongStatus.Importing;
-                songRecord.UpdatedAt = DateTime.UtcNow;
-                await UpdateProgressAsync(5, "Verifying distribution authorization");
+                item.Status = ImportJobStatus.Processing;
+                item.StartedAt ??= DateTime.UtcNow;
+                job.StartedAt ??= DateTime.UtcNow;
+                item.AttemptCount++;
 
-                // Strict Copyright & Authorization Gate
-                if (!songRecord.IsDistributionAuthorized || string.IsNullOrWhiteSpace(songRecord.AuthorizedAudioSourceUrl))
+                // Stage 1: Source & License Validation
+                await UpdateProgressAsync(10, "Source & license validation", ImportSongStatus.AwaitingLicenseValidation);
+
+                if (!songRecord.IsDistributionAuthorized ||
+                    !songRecord.IsDownloadPermitted ||
+                    string.IsNullOrWhiteSpace(songRecord.AuthorizedAudioSourceUrl))
                 {
-                    throw new InvalidOperationException("Distribution authorization is not verified. Publishing blocked.");
+                    throw new InvalidOperationException(
+                        !string.IsNullOrWhiteSpace(songRecord.ProviderStreamingUrl)
+                            ? $"Source '{songRecord.SourceName}' does not permit audio downloading/redistribution (use streaming link: {songRecord.ProviderStreamingUrl})."
+                            : "Distribution authorization is not verified or no authorized audio source is provided.");
                 }
 
-                // Mandatory field check
-                await UpdateProgressAsync(15, "Validating mandatory metadata");
-                if (string.IsNullOrWhiteSpace(songRecord.Title) ||
-                    (string.IsNullOrWhiteSpace(songRecord.Singer) && string.IsNullOrWhiteSpace(songRecord.MusicDirector)))
+                // Stage 2: Metadata Retrieval & Validation (no fabrication)
+                await UpdateProgressAsync(20, "Validating retrieved metadata", ImportSongStatus.MetadataRetrieved);
+                metadataEnrichment.OrganizeAndValidate(songRecord);
+                if (!string.IsNullOrWhiteSpace(songRecord.ValidationErrors))
                 {
-                    throw new InvalidOperationException("Mandatory metadata missing (Title and Singer/MusicDirector required).");
+                    throw new InvalidOperationException(songRecord.ValidationErrors);
                 }
 
-                // Metadata Duplicate Check
-                await UpdateProgressAsync(25, "Checking catalog for metadata duplicates");
                 var artistDisplay = !string.IsNullOrWhiteSpace(songRecord.MusicDirector)
                     ? songRecord.MusicDirector
                     : songRecord.Singer;
@@ -365,11 +575,11 @@ namespace MusicPlatform.API.Services.Import
                     songRecord.IsDuplicate = true;
                     songRecord.DuplicateSongId = metaDup.ExistingSongId;
                     songRecord.DuplicateReason = metaDup.Reason;
-                    throw new InvalidOperationException($"Duplicate song detected: {metaDup.Reason} Enable 'Approve Update Existing' to update.");
+                    throw new InvalidOperationException($"Duplicate song detected: {metaDup.Reason}");
                 }
 
-                // Fetch audio from authorized source
-                await UpdateProgressAsync(40, "Retrieving audio from authorized provider");
+                // Stage 3: Audio Acquisition from authorized provider
+                await UpdateProgressAsync(38, "Acquiring audio from authorized source", ImportSongStatus.AudioAvailable);
                 var provider = audioProviders.FirstOrDefault(p => p.CanHandle(songRecord.ProviderConfig, songRecord));
                 if (provider == null)
                 {
@@ -379,13 +589,13 @@ namespace MusicPlatform.API.Services.Import
                 var audioResult = await provider.FetchAuthorizedAudioAsync(songRecord.ProviderConfig, songRecord, ct);
                 if (!audioResult.Success || audioResult.AudioStream == null)
                 {
-                    throw new InvalidOperationException(audioResult.ErrorMessage ?? "Failed to retrieve audio from authorized provider.");
+                    throw new InvalidOperationException(audioResult.ErrorMessage ?? "Failed to acquire authorized audio.");
                 }
 
                 await using var audioStream = audioResult.AudioStream;
 
-                // Validate audio format & file integrity
-                await UpdateProgressAsync(55, "Validating audio format, size, and SHA-256 checksum");
+                // Stage 4: Audio Validation & Checksum
+                await UpdateProgressAsync(55, "Validating audio format, size, and SHA-256 checksum", ImportSongStatus.AudioAvailable);
                 var (isValidAudio, detectedFormat, normalizedContentType, validationError) = AudioValidationHelper.ValidateAudioStream(
                     audioStream,
                     audioResult.FileName,
@@ -393,14 +603,13 @@ namespace MusicPlatform.API.Services.Import
 
                 if (!isValidAudio)
                 {
-                    throw new InvalidOperationException(validationError ?? "Audio validation failed.");
+                    throw new InvalidOperationException(validationError ?? "Invalid audio file.");
                 }
 
                 var checksum = await AudioValidationHelper.ComputeSha256Async(audioStream, ct);
                 songRecord.FileChecksumSha256 = checksum;
                 songRecord.AudioFormat = detectedFormat;
 
-                // Check binary checksum duplicate
                 var checksumDup = await duplicateService.CheckCatalogDuplicateAsync(
                     songRecord.Title,
                     artistDisplay,
@@ -417,8 +626,8 @@ namespace MusicPlatform.API.Services.Import
                     throw new InvalidOperationException($"Exact binary checksum duplicate detected: {checksumDup.Reason}");
                 }
 
-                // Retrieve & upload artwork to R2 if available
-                await UpdateProgressAsync(70, "Processing album artwork to Cloudflare R2");
+                // Stage 5: Storage Upload (Artwork + Audio to Cloudflare R2)
+                await UpdateProgressAsync(70, "Uploading licensed artwork to Cloudflare R2", ImportSongStatus.Uploading);
                 string? storedArtworkKey = await TryUploadArtworkToR2Async(
                     songRecord.ArtworkUrl,
                     storageService,
@@ -426,13 +635,13 @@ namespace MusicPlatform.API.Services.Import
                     localCatalogProvider,
                     ct);
 
-                // Upload audio file using existing Cloudflare R2 storage service
-                await UpdateProgressAsync(85, "Uploading audio track to Cloudflare R2");
+                await UpdateProgressAsync(84, "Uploading audio stream to Cloudflare R2", ImportSongStatus.Uploading);
                 audioStream.Position = 0;
                 var uploadedFileKey = await storageService.UploadFileAsync(audioStream, audioResult.FileName, normalizedContentType);
 
-                // Associate normalized Artist, Movie, Album, Genre & save Song
-                await UpdateProgressAsync(95, "Saving song metadata and entity relationships");
+                // Stage 6: Database Save (Imported -> Pending Approval or Published)
+                await UpdateProgressAsync(94, "Saving metadata and entity relationships", ImportSongStatus.Imported);
+
                 var artistEntity = await GetOrCreateArtistAsync(db, artistDisplay, ct);
                 var movieEntity = !string.IsNullOrWhiteSpace(songRecord.MovieName)
                     ? await GetOrCreateMovieAsync(db, songRecord.MovieName, songRecord.ReleaseYear, songRecord.Language, ct)
@@ -476,6 +685,7 @@ namespace MusicPlatform.API.Services.Import
                     catalogSong.ChecksumSha256 = checksum;
                     catalogSong.SourceName = songRecord.SourceName;
                     catalogSong.LicenseStatus = "Authorized";
+                    catalogSong.IsPublished = req.AutoPublish || catalogSong.IsPublished;
                     catalogSong.ArtistId = artistEntity.Id;
                     catalogSong.AlbumId = albumEntity?.Id;
                     catalogSong.MovieId = movieEntity?.Id;
@@ -506,6 +716,7 @@ namespace MusicPlatform.API.Services.Import
                         ChecksumSha256 = checksum,
                         SourceName = songRecord.SourceName,
                         LicenseStatus = "Authorized",
+                        IsPublished = req.AutoPublish,
                         ArtistId = artistEntity.Id,
                         AlbumId = albumEntity?.Id,
                         MovieId = movieEntity?.Id,
@@ -513,17 +724,29 @@ namespace MusicPlatform.API.Services.Import
                         CreatedAt = DateTime.UtcNow
                     };
                     db.Songs.Add(catalogSong);
-                    historyAction = "Uploaded";
+                    historyAction = req.AutoPublish ? "Published" : "ImportedPendingApproval";
                 }
 
+                // Link LicenseRecord to created Song
+                var licenseRec = await db.LicenseRecords.FirstOrDefaultAsync(l => l.DiscoveredSongId == songRecord.Id, ct);
+                if (licenseRec != null)
+                {
+                    licenseRec.SongId = catalogSong.Id;
+                }
+
+                var finalSongStatus = catalogSong.IsPublished ? ImportSongStatus.Published : ImportSongStatus.PendingApproval;
                 songRecord.PublishedSongId = catalogSong.Id;
-                songRecord.Status = ImportSongStatus.Uploaded;
+                songRecord.Status = finalSongStatus;
                 songRecord.UpdatedAt = DateTime.UtcNow;
 
-                job.Status = ImportJobStatus.Completed;
-                job.ProgressPercent = 100;
-                job.CurrentStep = "Completed & Published";
-                job.CompletedAt = DateTime.UtcNow;
+                item.ResultSongId = catalogSong.Id;
+                item.Status = ImportJobStatus.Completed;
+                item.StageStatus = finalSongStatus;
+                item.ProgressPercent = 100;
+                item.CurrentStep = catalogSong.IsPublished ? "Published to catalog" : "Imported - Pending Admin Approval";
+                item.CompletedAt = DateTime.UtcNow;
+
+                ImportQueueService.RecalculateBatchAggregate(job);
 
                 db.ImportHistoryLogs.Add(new ImportHistoryLog
                 {
@@ -536,34 +759,36 @@ namespace MusicPlatform.API.Services.Import
                     AdminIdentity = adminId,
                     SourceInfo = songRecord.SourceName,
                     RightsVerificationStatus = songRecord.LicenseStatus,
-                    FinalStatus = "Uploaded",
+                    FinalStatus = finalSongStatus.ToString(),
                     Details = $"Uploaded to R2 ({uploadedFileKey}), format={detectedFormat}, size={audioResult.FileSize} bytes."
                 });
 
                 await db.SaveChangesAsync(ct);
 
-                // Evict cached song lists so platform catalog reflects update immediately
                 _cache.Remove("songs_list_all");
                 _cache.Remove($"song_metadata_{catalogSong.Id}");
             }
             catch (OperationCanceledException)
             {
-                job.Status = ImportJobStatus.Cancelled;
-                job.CurrentStep = "Cancelled";
-                job.CompletedAt = DateTime.UtcNow;
-                songRecord.Status = ImportSongStatus.Approved;
-                songRecord.UpdatedAt = DateTime.UtcNow;
+                item.Status = ImportJobStatus.Cancelled;
+                item.CurrentStep = "Cancelled";
+                item.CompletedAt = DateTime.UtcNow;
+                ImportQueueService.RecalculateBatchAggregate(job);
                 await db.SaveChangesAsync(CancellationToken.None);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Import job {JobId} failed for '{Title}'", jobId, songRecord.Title);
-                job.Status = ImportJobStatus.Failed;
-                job.ErrorMessage = ex.Message;
-                job.CurrentStep = "Failed";
-                job.CompletedAt = DateTime.UtcNow;
+                _logger.LogError(ex, "Import item {ItemId} failed for '{Title}'", req.ItemId, songRecord.Title);
+                item.Status = ImportJobStatus.Failed;
+                item.StageStatus = ImportSongStatus.Failed;
+                item.ErrorMessage = ex.Message;
+                item.CurrentStep = "Failed";
+                item.CompletedAt = DateTime.UtcNow;
+
                 songRecord.Status = ImportSongStatus.Failed;
                 songRecord.UpdatedAt = DateTime.UtcNow;
+
+                ImportQueueService.RecalculateBatchAggregate(job);
 
                 db.ImportHistoryLogs.Add(new ImportHistoryLog
                 {
