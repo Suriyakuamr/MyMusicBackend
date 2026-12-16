@@ -605,7 +605,7 @@ namespace MusicPlatform.API.Services.Import
 
                         if (autoIds.Count > 0)
                         {
-                            var batch = await _queueService.EnqueueBulkImportAsync(autoIds, "AI Auto-Authorized Batch", adminIdentity, false, false, ct);
+                            var batch = await _queueService.EnqueueBulkImportAsync(autoIds, "AI Auto-Authorized Batch", adminIdentity, true, false, ct);
                             summary.QueuedCount = batch.Job?.TotalItems ?? 0;
                         }
                     }
@@ -617,7 +617,7 @@ namespace MusicPlatform.API.Services.Import
                     sb.AppendLine($"- Official stream-link only: {discovery.StreamOnlyCount}");
                     sb.AppendLine($"- Pending rights validation: {discovery.PendingRightsVerification}");
                     if (summary.QueuedCount > 0)
-                        sb.AppendLine($"- Queued {summary.QueuedCount} authorized song(s) in background import batch (will enter Pending Approval after upload).");
+                        sb.AppendLine($"- Queued {summary.QueuedCount} open-licensed song(s) for download, R2 upload, and publishing.");
                     if (discovery.ProviderMessages.Count > 0)
                         sb.AppendLine($"Providers: {string.Join(" | ", discovery.ProviderMessages)}");
 
