@@ -541,7 +541,12 @@ namespace MusicPlatform.API.Services.Import
                                       songRecord.IsEmbedPublishPermitted &&
                                       !string.IsNullOrWhiteSpace(songRecord.ExternalVideoId);
 
+                bool isExternalStream = string.Equals(songRecord.PlaybackType, "ExternalStream", StringComparison.OrdinalIgnoreCase) &&
+                                        songRecord.IsEmbedPublishPermitted &&
+                                        !string.IsNullOrWhiteSpace(songRecord.ProviderStreamingUrl);
+
                 if (!isYouTubeEmbed &&
+                    !isExternalStream &&
                     (!songRecord.IsDistributionAuthorized ||
                      !songRecord.IsDownloadPermitted ||
                      string.IsNullOrWhiteSpace(songRecord.AuthorizedAudioSourceUrl)))
@@ -606,6 +611,14 @@ namespace MusicPlatform.API.Services.Import
 
                     uploadedFileKey = $"yt:{songRecord.ExternalVideoId}";
                     normalizedContentType = "video/youtube";
+                    storedArtworkKey = songRecord.ArtworkUrl;
+                }
+                else if (isExternalStream)
+                {
+                    await UpdateProgressAsync(65, "Linking official streaming track", ImportSongStatus.AudioAvailable);
+                    uploadedFileKey = songRecord.ProviderStreamingUrl!;
+                    normalizedContentType = "audio/mpeg";
+                    detectedFormat = "stream";
                     storedArtworkKey = songRecord.ArtworkUrl;
                 }
                 else
@@ -721,8 +734,16 @@ namespace MusicPlatform.API.Services.Import
                     catalogSong.Genre = songRecord.Genre;
                     catalogSong.ChecksumSha256 = checksum;
                     catalogSong.SourceName = songRecord.SourceName;
-                    catalogSong.LicenseStatus = isYouTubeEmbed ? "YouTubeOfficialEmbed" : "Authorized";
-                    catalogSong.PlaybackType = isYouTubeEmbed ? "YouTubeEmbed" : "R2Audio";
+                    catalogSong.LicenseStatus = isYouTubeEmbed
+                        ? "YouTubeOfficialEmbed"
+                        : isExternalStream
+                            ? (songRecord.LicenseStatus ?? "ExternalOfficialStream")
+                            : "Authorized";
+                    catalogSong.PlaybackType = isYouTubeEmbed
+                        ? "YouTubeEmbed"
+                        : isExternalStream
+                            ? "ExternalStream"
+                            : "R2Audio";
                     catalogSong.ExternalVideoId = isYouTubeEmbed ? songRecord.ExternalVideoId : null;
                     catalogSong.IsPublished = req.AutoPublish || catalogSong.IsPublished;
                     catalogSong.ArtistId = artistEntity.Id;
@@ -754,8 +775,16 @@ namespace MusicPlatform.API.Services.Import
                         Genre = songRecord.Genre,
                         ChecksumSha256 = checksum,
                         SourceName = songRecord.SourceName,
-                        LicenseStatus = isYouTubeEmbed ? "YouTubeOfficialEmbed" : "Authorized",
-                        PlaybackType = isYouTubeEmbed ? "YouTubeEmbed" : "R2Audio",
+                        LicenseStatus = isYouTubeEmbed
+                            ? "YouTubeOfficialEmbed"
+                            : isExternalStream
+                                ? (songRecord.LicenseStatus ?? "ExternalOfficialStream")
+                                : "Authorized",
+                        PlaybackType = isYouTubeEmbed
+                            ? "YouTubeEmbed"
+                            : isExternalStream
+                                ? "ExternalStream"
+                                : "R2Audio",
                         ExternalVideoId = isYouTubeEmbed ? songRecord.ExternalVideoId : null,
                         IsPublished = req.AutoPublish,
                         ArtistId = artistEntity.Id,
@@ -799,11 +828,13 @@ namespace MusicPlatform.API.Services.Import
                     Action = historyAction,
                     AdminIdentity = adminId,
                     SourceInfo = songRecord.SourceName,
-                    RightsVerificationStatus = songRecord.LicenseStatus,
+                    RightsVerificationStatus = songRecord.LicenseStatus ?? string.Empty,
                     FinalStatus = finalSongStatus.ToString(),
                     Details = isYouTubeEmbed
                         ? $"Linked YouTube Official IFrame Embed (videoId={songRecord.ExternalVideoId})."
-                        : $"Uploaded to R2 ({uploadedFileKey}), format={detectedFormat}, size={audioFileSize} bytes."
+                        : isExternalStream
+                            ? $"Linked Official External Stream ({uploadedFileKey})."
+                            : $"Uploaded to R2 ({uploadedFileKey}), format={detectedFormat}, size={audioFileSize} bytes."
                 });
 
                 await db.SaveChangesAsync(ct);

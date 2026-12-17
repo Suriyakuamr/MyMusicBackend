@@ -52,6 +52,22 @@ namespace MusicPlatform.API.Services.Import
                 new MusicProviderConfig
                 {
                     Id = Guid.NewGuid(),
+                    Name = "Audius Open Music (Zero-Key Full Stream)",
+                    ProviderKey = "audius-open-api",
+                    ProviderType = MusicProviderType.LicensedDiscoveryAndAudio,
+                    BaseUrl = "https://api.audius.co",
+                    ApiEndpoint = "/v1/tracks/search",
+                    IsEnabled = true,
+                    IsDiscoveryAllowed = true,
+                    IsAudioDownloadAuthorized = false,
+                    RequiresWrittenAuthorization = false,
+                    WrittenAuthorizationRef = "Audius Public Streaming API",
+                    LicenseNotes = "Official zero-key public music streaming API. Plays full tracks directly via api.audius.co stream endpoints.",
+                    Priority = 1
+                },
+                new MusicProviderConfig
+                {
+                    Id = Guid.NewGuid(),
                     Name = "YouTube Official Music (Free Tier IFrame)",
                     ProviderKey = "youtube-official-api",
                     ProviderType = MusicProviderType.YouTubeOfficialApi,

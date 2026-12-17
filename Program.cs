@@ -65,6 +65,7 @@ builder.Services.AddScoped<IAiImportChatbotService, AiImportChatbotService>();
 builder.Services.AddScoped<LocalAuthorizedCatalogProvider>();
 builder.Services.AddScoped<IMusicDiscoveryProvider>(sp => sp.GetRequiredService<LocalAuthorizedCatalogProvider>());
 builder.Services.AddScoped<IAuthorizedAudioProvider>(sp => sp.GetRequiredService<LocalAuthorizedCatalogProvider>());
+builder.Services.AddScoped<IMusicDiscoveryProvider, AudiusDiscoveryProvider>();
 builder.Services.AddScoped<IMusicDiscoveryProvider, YouTubeDiscoveryProvider>();
 builder.Services.AddScoped<IMusicDiscoveryProvider, InternetArchiveAudioDiscoveryProvider>();
 builder.Services.AddScoped<IMusicDiscoveryProvider, ITunesSearchDiscoveryProvider>();

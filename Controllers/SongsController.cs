@@ -402,10 +402,13 @@ namespace MusicPlatform.API.Controllers
 
             try
             {
-                // Delete audio file from R2 (skip for YouTubeEmbed tracks which have no R2 audio object)
+                // Delete audio file from R2 (skip for YouTubeEmbed and ExternalStream tracks which have no R2 audio object)
                 if (!string.Equals(song.PlaybackType, "YouTubeEmbed", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(song.PlaybackType, "ExternalStream", StringComparison.OrdinalIgnoreCase) &&
                     !string.IsNullOrWhiteSpace(song.FileKey) &&
-                    !song.FileKey.StartsWith("yt:", StringComparison.OrdinalIgnoreCase))
+                    !song.FileKey.StartsWith("yt:", StringComparison.OrdinalIgnoreCase) &&
+                    !song.FileKey.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                    !song.FileKey.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
                 {
                     await _storageService.DeleteFileAsync(song.FileKey);
                 }

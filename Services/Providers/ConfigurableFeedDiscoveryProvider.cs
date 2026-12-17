@@ -32,7 +32,9 @@ namespace MusicPlatform.API.Services.Providers
         public bool CanHandle(MusicProviderConfig config)
         {
             if (config.ProviderKey.Contains("internet-archive", StringComparison.OrdinalIgnoreCase) ||
-                config.BaseUrl.Contains("archive.org", StringComparison.OrdinalIgnoreCase))
+                config.BaseUrl.Contains("archive.org", StringComparison.OrdinalIgnoreCase) ||
+                config.ProviderKey.Contains("audius", StringComparison.OrdinalIgnoreCase) ||
+                config.BaseUrl.Contains("audius.co", StringComparison.OrdinalIgnoreCase))
                 return false;
 
             if (config.ProviderType == MusicProviderType.LicensedDiscoveryAndAudio)

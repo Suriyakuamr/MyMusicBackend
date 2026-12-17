@@ -100,6 +100,19 @@ namespace MusicPlatform.API.Services.Import
 
         private async Task<ParsedAdminPlan> ParseIntentSafelyAsync(string message, CancellationToken ct)
         {
+            var ytMatch = Regex.Match(
+                message,
+                @"(?:youtube\.com/(?:watch\?v=|embed/|shorts/)|youtu\.be/)([A-Za-z0-9_-]{11})",
+                RegexOptions.IgnoreCase);
+            if (ytMatch.Success)
+            {
+                return new ParsedAdminPlan
+                {
+                    Action = "import_youtube_url",
+                    Query = ytMatch.Groups[1].Value
+                };
+            }
+
             var aiKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY")
                 ?? _configuration["MusicImport:AiApiKey"];
 
@@ -282,6 +295,160 @@ namespace MusicPlatform.API.Services.Import
 
             switch (plan.Action)
             {
+                case "import_youtube_url":
+                {
+                    var videoId = plan.Query?.Trim() ?? string.Empty;
+                    if (string.IsNullOrWhiteSpace(videoId))
+                    {
+                        return new AdminChatResponse
+                        {
+                            SessionId = sessionId,
+                            Intent = plan.Action,
+                            Summary = summary,
+                            Reply = "Could not extract a valid 11-character YouTube Video ID from that link."
+                        };
+                    }
+
+                    var existingYt = await _context.Songs.AsNoTracking()
+                        .FirstOrDefaultAsync(s => s.ExternalVideoId == videoId, ct);
+                    if (existingYt != null)
+                    {
+                        summary.AlreadyExistCount = 1;
+                        return new AdminChatResponse
+                        {
+                            SessionId = sessionId,
+                            Intent = plan.Action,
+                            Summary = summary,
+                            Reply = $"'{existingYt.Title}' (YouTube ID `{videoId}`) is already in your live library."
+                        };
+                    }
+
+                    var title = $"YouTube Track ({videoId})";
+                    var artist = "YouTube Artist";
+                    var thumbUrl = $"https://i.ytimg.com/vi/{videoId}/hqdefault.jpg";
+
+                    try
+                    {
+                        var client = _httpClientFactory.CreateClient("DiscoveryClient");
+                        var oembedUrl = $"https://www.youtube.com/oembed?url={Uri.EscapeDataString($"https://www.youtube.com/watch?v={videoId}")}&format=json";
+                        using var resp = await client.GetAsync(oembedUrl, ct);
+                        if (resp.IsSuccessStatusCode)
+                        {
+                            var json = await resp.Content.ReadAsStringAsync(ct);
+                            using var doc = JsonDocument.Parse(json);
+                            if (doc.RootElement.TryGetProperty("title", out var tEl) && !string.IsNullOrWhiteSpace(tEl.GetString()))
+                                title = tEl.GetString()!;
+                            if (doc.RootElement.TryGetProperty("author_name", out var aEl) && !string.IsNullOrWhiteSpace(aEl.GetString()))
+                                artist = aEl.GetString()!;
+                            if (doc.RootElement.TryGetProperty("thumbnail_url", out var thEl) && !string.IsNullOrWhiteSpace(thEl.GetString()))
+                                thumbUrl = thEl.GetString()!;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "YouTube oEmbed lookup fallback for video {VideoId}", videoId);
+                    }
+
+                    var discovered = new DiscoveredSong
+                    {
+                        Id = Guid.NewGuid(),
+                        ExternalSourceId = $"yt:{videoId}",
+                        ExternalVideoId = videoId,
+                        PlaybackType = "YouTubeEmbed",
+                        IsEmbedPublishPermitted = true,
+                        SourceName = "YouTube Official Embed (URL)",
+                        SourceUrl = $"https://www.youtube.com/watch?v={videoId}",
+                        ProviderStreamingUrl = $"https://www.youtube.com/watch?v={videoId}",
+                        Title = title,
+                        MovieName = "YouTube Music",
+                        AlbumName = "YouTube Music",
+                        Singer = artist,
+                        MusicDirector = artist,
+                        Language = "Tamil",
+                        ReleaseYear = DateTime.UtcNow.Year,
+                        ArtworkUrl = thumbUrl,
+                        IsDistributionAuthorized = true,
+                        IsDownloadPermitted = false,
+                        LicenseStatus = "YouTubeOfficialEmbed",
+                        LicenseReference = "Official YouTube IFrame Player API Embed",
+                        Status = ImportSongStatus.Published,
+                        DiscoveredByAdmin = adminIdentity,
+                        ApprovedByAdmin = adminIdentity,
+                        ApprovedAt = DateTime.UtcNow,
+                        DiscoveredAt = DateTime.UtcNow,
+                        UpdatedAt = DateTime.UtcNow
+                    };
+
+                    var song = new Song
+                    {
+                        Id = Guid.NewGuid(),
+                        Title = title,
+                        Artist = artist,
+                        Album = "YouTube Music",
+                        FileKey = $"yt:{videoId}",
+                        ContentType = "video/youtube",
+                        Duration = 0,
+                        FileSize = 0,
+                        ArtworkUri = thumbUrl,
+                        Singer = artist,
+                        MusicDirector = artist,
+                        MovieName = "YouTube Music",
+                        ReleaseYear = DateTime.UtcNow.Year,
+                        SourceName = "YouTube Official Embed (URL)",
+                        LicenseStatus = "YouTubeOfficialEmbed",
+                        PlaybackType = "YouTubeEmbed",
+                        ExternalVideoId = videoId,
+                        IsPublished = true,
+                        CreatedAt = DateTime.UtcNow
+                    };
+
+                    discovered.PublishedSongId = song.Id;
+
+                    _context.DiscoveredSongs.Add(discovered);
+                    _context.Songs.Add(song);
+                    _context.LicenseRecords.Add(new LicenseRecord
+                    {
+                        Id = Guid.NewGuid(),
+                        DiscoveredSongId = discovered.Id,
+                        SongId = song.Id,
+                        ProviderName = "YouTube Official Embed (URL)",
+                        LicenseType = "YouTubeOfficialEmbed",
+                        LicenseReference = "Official YouTube IFrame Player API Embed",
+                        ProviderStreamingUrl = $"https://www.youtube.com/watch?v={videoId}",
+                        IsDownloadPermitted = false,
+                        IsRedistributionPermitted = false,
+                        VerifiedByAdmin = adminIdentity,
+                        VerifiedAt = DateTime.UtcNow
+                    });
+                    _context.ImportHistoryLogs.Add(new ImportHistoryLog
+                    {
+                        Id = Guid.NewGuid(),
+                        DiscoveredSongId = discovered.Id,
+                        SongId = song.Id,
+                        SongTitle = song.Title,
+                        Action = "Published",
+                        AdminIdentity = adminIdentity,
+                        SourceInfo = "YouTube Official Embed (URL)",
+                        RightsVerificationStatus = "YouTubeOfficialEmbed",
+                        FinalStatus = "Published",
+                        Details = $"Imported & published from chat via YouTube oEmbed + IFrame Player (videoId={videoId})."
+                    });
+
+                    await _context.SaveChangesAsync(ct);
+                    _cache.Remove("songs_list_all");
+
+                    summary.DiscoveredCount = 1;
+                    summary.PublishedCount = 1;
+                    return new AdminChatResponse
+                    {
+                        SessionId = sessionId,
+                        Intent = plan.Action,
+                        Summary = summary,
+                        DiscoveredSongs = new List<DiscoveredSong> { discovered },
+                        Reply = $"Added and published '{song.Title}' by {song.Artist} to your live library using YouTube Official IFrame Player!"
+                    };
+                }
+
                 case "import_selected":
                 {
                     if (selectedSongIds == null || selectedSongIds.Count == 0)
