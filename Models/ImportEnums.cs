@@ -36,6 +36,7 @@ namespace MusicPlatform.API.Models
         LicensedDiscoveryAndAudio = 1,
         AuthorizedAudioSource = 2,
         LocalAuthorizedStaging = 3,
-        OfficialMetadataAndStreamOnly = 4
+        OfficialMetadataAndStreamOnly = 4,
+        YouTubeOfficialApi = 5
     }
 }

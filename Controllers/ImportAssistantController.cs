@@ -122,7 +122,7 @@ namespace MusicPlatform.API.Controllers
 
             if (authorizedOnly)
             {
-                query = query.Where(d => d.IsDistributionAuthorized && d.IsDownloadPermitted);
+                query = query.Where(d => (d.IsDistributionAuthorized && d.IsDownloadPermitted) || d.IsEmbedPublishPermitted);
             }
 
             if (year.HasValue)
@@ -725,7 +725,8 @@ namespace MusicPlatform.API.Controllers
 
             if (req.OnlyAuthorized)
             {
-                query = query.Where(d => d.IsDistributionAuthorized && d.IsDownloadPermitted && !string.IsNullOrEmpty(d.AuthorizedAudioSourceUrl));
+                query = query.Where(d => (d.IsDistributionAuthorized && d.IsDownloadPermitted && !string.IsNullOrEmpty(d.AuthorizedAudioSourceUrl)) ||
+                                         d.IsEmbedPublishPermitted);
             }
 
             var targets = await query

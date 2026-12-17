@@ -52,6 +52,23 @@ namespace MusicPlatform.API.Services.Import
                 new MusicProviderConfig
                 {
                     Id = Guid.NewGuid(),
+                    Name = "YouTube Official Music (Free Tier IFrame)",
+                    ProviderKey = "youtube-official-api",
+                    ProviderType = MusicProviderType.YouTubeOfficialApi,
+                    BaseUrl = "https://www.googleapis.com/youtube/v3",
+                    ApiEndpoint = "/search",
+                    CredentialEnvVarName = "YOUTUBE_API_KEY",
+                    IsEnabled = true,
+                    IsDiscoveryAllowed = true,
+                    IsAudioDownloadAuthorized = false,
+                    RequiresWrittenAuthorization = false,
+                    WrittenAuthorizationRef = "YouTube Data API v3 + Official IFrame Player API",
+                    LicenseNotes = "Free tier (10,000 units/day). Searches official embeddable music videos and plays full songs via YouTube IFrame Player without downloading audio.",
+                    Priority = 1
+                },
+                new MusicProviderConfig
+                {
+                    Id = Guid.NewGuid(),
                     Name = "Local Authorized Catalog",
                     ProviderKey = "local-authorized-catalog",
                     ProviderType = MusicProviderType.LocalAuthorizedStaging,
@@ -237,6 +254,9 @@ namespace MusicPlatform.API.Services.Import
                             ArtworkUrl = item.ArtworkUrl,
                             AuthorizedAudioSourceUrl = item.AuthorizedAudioSourceUrl,
                             ProviderStreamingUrl = item.ProviderStreamingUrl,
+                            PlaybackType = string.IsNullOrWhiteSpace(item.PlaybackType) ? "R2Audio" : item.PlaybackType,
+                            ExternalVideoId = item.ExternalVideoId,
+                            IsEmbedPublishPermitted = item.IsEmbedPublishPermitted,
                             AudioFormat = item.AudioFormat,
                             EstimatedDuration = item.EstimatedDuration,
                             IsDistributionAuthorized = item.IsDistributionAuthorized,
@@ -265,17 +285,23 @@ namespace MusicPlatform.API.Services.Import
                             Id = Guid.NewGuid(),
                             DiscoveredSongId = existingDiscovered.Id,
                             ProviderName = existingDiscovered.SourceName,
-                            LicenseType = existingDiscovered.IsDownloadPermitted ? "LicensedDistribution" : "MetadataAndStreamOnly",
+                            LicenseType = existingDiscovered.IsDownloadPermitted
+                                ? "LicensedDistribution"
+                                : existingDiscovered.IsEmbedPublishPermitted
+                                    ? "YouTubeOfficialEmbed"
+                                    : "MetadataAndStreamOnly",
                             LicenseReference = existingDiscovered.LicenseReference,
                             AuthorizedDownloadUrl = existingDiscovered.AuthorizedAudioSourceUrl,
                             ProviderStreamingUrl = existingDiscovered.ProviderStreamingUrl,
                             IsDownloadPermitted = existingDiscovered.IsDownloadPermitted,
-                            IsRedistributionPermitted = existingDiscovered.IsDistributionAuthorized,
+                            IsRedistributionPermitted = existingDiscovered.IsDistributionAuthorized && existingDiscovered.IsDownloadPermitted,
                             VerifiedByAdmin = existingDiscovered.IsDistributionAuthorized ? adminIdentity : null,
                             VerifiedAt = existingDiscovered.IsDistributionAuthorized ? DateTime.UtcNow : null,
                             Notes = existingDiscovered.IsDownloadPermitted
                                 ? "Authorized download permitted by provider."
-                                : "Download/redistribution not permitted; streaming/provider link stored."
+                                : existingDiscovered.IsEmbedPublishPermitted
+                                    ? "Full playback via Official YouTube IFrame Player (no audio download)."
+                                    : "Download/redistribution not permitted; streaming/provider link stored."
                         });
 
                         _context.ImportHistoryLogs.Add(new ImportHistoryLog
@@ -304,7 +330,7 @@ namespace MusicPlatform.API.Services.Import
                         existingDiscovered.UpdatedAt = DateTime.UtcNow;
                     }
 
-                    if (existingDiscovered.IsDistributionAuthorized && existingDiscovered.IsDownloadPermitted)
+                    if ((existingDiscovered.IsDistributionAuthorized && existingDiscovered.IsDownloadPermitted) || existingDiscovered.IsEmbedPublishPermitted)
                         summary.AuthorizedForImport++;
                     else if (!string.IsNullOrWhiteSpace(existingDiscovered.ProviderStreamingUrl))
                         summary.StreamOnlyCount++;
@@ -410,6 +436,9 @@ namespace MusicPlatform.API.Services.Import
         {
             if (!string.IsNullOrEmpty(song.ValidationErrors))
                 return ImportSongStatus.Discovered;
+
+            if (song.IsEmbedPublishPermitted && !string.IsNullOrWhiteSpace(song.ExternalVideoId))
+                return ImportSongStatus.AudioAvailable;
 
             if (!song.IsDistributionAuthorized || !song.IsDownloadPermitted || string.IsNullOrWhiteSpace(song.AuthorizedAudioSourceUrl))
                 return ImportSongStatus.AwaitingLicenseValidation;

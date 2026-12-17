@@ -27,6 +27,8 @@ namespace MusicPlatform.API.Models
         public string? SourceName { get; set; }
         public string? LicenseStatus { get; set; }
         public bool IsPublished { get; set; } = true;
+        public string PlaybackType { get; set; } = "R2Audio"; // "R2Audio" or "YouTubeEmbed"
+        public string? ExternalVideoId { get; set; }
 
         public Guid? ArtistId { get; set; }
         public Guid? AlbumId { get; set; }

@@ -49,6 +49,8 @@ namespace MusicPlatform.API.Data
                 entity.Property(e => e.SourceName).HasMaxLength(150);
                 entity.Property(e => e.LicenseStatus).HasMaxLength(100);
                 entity.Property(e => e.IsPublished).HasDefaultValue(true);
+                entity.Property(e => e.PlaybackType).HasMaxLength(30).HasDefaultValue("R2Audio");
+                entity.Property(e => e.ExternalVideoId).HasMaxLength(50);
 
                 entity.HasIndex(e => e.ChecksumSha256);
                 entity.HasIndex(e => e.IsPublished);
@@ -150,6 +152,8 @@ namespace MusicPlatform.API.Data
                 entity.Property(e => e.LicenseStatus).HasMaxLength(100);
                 entity.Property(e => e.FileChecksumSha256).HasMaxLength(64);
                 entity.Property(e => e.ProviderStreamingUrl).HasMaxLength(1000);
+                entity.Property(e => e.PlaybackType).HasMaxLength(30).HasDefaultValue("R2Audio");
+                entity.Property(e => e.ExternalVideoId).HasMaxLength(50);
                 entity.Property(e => e.MissingMetadataFields).HasMaxLength(500);
                 entity.HasIndex(e => e.Status);
                 entity.HasIndex(e => new { e.SourceName, e.ExternalSourceId });

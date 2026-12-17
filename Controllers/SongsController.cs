@@ -83,6 +83,8 @@ namespace MusicPlatform.API.Controllers
                 SourceName = s.SourceName,
                 LicenseStatus = s.LicenseStatus,
                 IsPublished = s.IsPublished,
+                PlaybackType = s.PlaybackType,
+                ExternalVideoId = s.ExternalVideoId,
                 ArtistId = s.ArtistId,
                 AlbumId = s.AlbumId,
                 MovieId = s.MovieId,
@@ -219,6 +221,7 @@ namespace MusicPlatform.API.Controllers
                     SourceName = "Manual Upload",
                     LicenseStatus = "ManualUpload",
                     IsPublished = true,
+                    PlaybackType = "R2Audio",
                     CreatedAt = DateTime.UtcNow
                 };
 
@@ -399,8 +402,13 @@ namespace MusicPlatform.API.Controllers
 
             try
             {
-                // Delete audio file from R2
-                await _storageService.DeleteFileAsync(song.FileKey);
+                // Delete audio file from R2 (skip for YouTubeEmbed tracks which have no R2 audio object)
+                if (!string.Equals(song.PlaybackType, "YouTubeEmbed", StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrWhiteSpace(song.FileKey) &&
+                    !song.FileKey.StartsWith("yt:", StringComparison.OrdinalIgnoreCase))
+                {
+                    await _storageService.DeleteFileAsync(song.FileKey);
+                }
 
                 // Delete artwork file from R2 if stored as an R2 key
                 if (!string.IsNullOrWhiteSpace(song.ArtworkUri) &&

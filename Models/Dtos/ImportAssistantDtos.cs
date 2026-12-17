@@ -40,6 +40,9 @@ namespace MusicPlatform.API.Models.Dtos
         public string? ArtworkUrl { get; set; }
         public string? AuthorizedAudioSourceUrl { get; set; }
         public string? ProviderStreamingUrl { get; set; }
+        public string PlaybackType { get; set; } = "R2Audio";
+        public string? ExternalVideoId { get; set; }
+        public bool IsEmbedPublishPermitted { get; set; }
         public string? AudioFormat { get; set; }
         public double? EstimatedDuration { get; set; }
         public bool IsDistributionAuthorized { get; set; }

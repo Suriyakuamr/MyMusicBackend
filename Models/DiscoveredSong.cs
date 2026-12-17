@@ -28,6 +28,9 @@ namespace MusicPlatform.API.Models
         public string? AuthorizedAudioSourceUrl { get; set; }
         // Official streaming/preview URL when source does not permit downloading or redistribution
         public string? ProviderStreamingUrl { get; set; }
+        public string PlaybackType { get; set; } = "R2Audio"; // "R2Audio" or "YouTubeEmbed"
+        public string? ExternalVideoId { get; set; }
+        public bool IsEmbedPublishPermitted { get; set; } = false;
         public string? AudioFormat { get; set; }
         public double? EstimatedDuration { get; set; }
         public string? FileChecksumSha256 { get; set; }

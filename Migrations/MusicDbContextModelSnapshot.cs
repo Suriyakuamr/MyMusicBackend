@@ -173,6 +173,10 @@ namespace MusicPlatform.API.Migrations
                         .HasMaxLength(250)
                         .HasColumnType("nvarchar(250)");
 
+                    b.Property<string>("ExternalVideoId")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
                     b.Property<string>("FileChecksumSha256")
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");
@@ -188,6 +192,9 @@ namespace MusicPlatform.API.Migrations
                         .HasColumnType("bit");
 
                     b.Property<bool>("IsDuplicate")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsEmbedPublishPermitted")
                         .HasColumnType("bit");
 
                     b.Property<string>("Language")
@@ -220,6 +227,13 @@ namespace MusicPlatform.API.Migrations
                         .IsRequired()
                         .HasMaxLength(250)
                         .HasColumnType("nvarchar(250)");
+
+                    b.Property<string>("PlaybackType")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)")
+                        .HasDefaultValue("R2Audio");
 
                     b.Property<Guid?>("ProviderConfigId")
                         .HasColumnType("uniqueidentifier");
@@ -731,6 +745,10 @@ namespace MusicPlatform.API.Migrations
                     b.Property<double>("Duration")
                         .HasColumnType("float");
 
+                    b.Property<string>("ExternalVideoId")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
                     b.Property<string>("FileKey")
                         .IsRequired()
                         .HasMaxLength(500)
@@ -769,6 +787,13 @@ namespace MusicPlatform.API.Migrations
                     b.Property<string>("MusicDirector")
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("PlaybackType")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)")
+                        .HasDefaultValue("R2Audio");
 
                     b.Property<int?>("ReleaseYear")
                         .HasColumnType("int");

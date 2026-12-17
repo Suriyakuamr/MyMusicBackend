@@ -537,8 +537,7 @@ namespace MusicPlatform.API.Services.Import
                 case "import_authorized":
                 {
                     var eligible = await _context.DiscoveredSongs
-                        .Where(d => d.IsDistributionAuthorized &&
-                                    d.IsDownloadPermitted &&
+                        .Where(d => ((d.IsDistributionAuthorized && d.IsDownloadPermitted) || d.IsEmbedPublishPermitted) &&
                                     !d.IsDuplicate &&
                                     d.Status != ImportSongStatus.Published &&
                                     d.Status != ImportSongStatus.PendingApproval &&
@@ -599,7 +598,7 @@ namespace MusicPlatform.API.Services.Import
                     if (plan.Action == "discover_and_import_authorized")
                     {
                         var autoIds = discovery.Songs
-                            .Where(s => s.IsDistributionAuthorized && s.IsDownloadPermitted && !s.IsDuplicate)
+                            .Where(s => ((s.IsDistributionAuthorized && s.IsDownloadPermitted) || s.IsEmbedPublishPermitted) && !s.IsDuplicate)
                             .Select(s => s.Id)
                             .ToList();
 

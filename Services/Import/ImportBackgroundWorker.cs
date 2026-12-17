@@ -537,9 +537,14 @@ namespace MusicPlatform.API.Services.Import
                 // Stage 1: Source & License Validation
                 await UpdateProgressAsync(10, "Source & license validation", ImportSongStatus.AwaitingLicenseValidation);
 
-                if (!songRecord.IsDistributionAuthorized ||
-                    !songRecord.IsDownloadPermitted ||
-                    string.IsNullOrWhiteSpace(songRecord.AuthorizedAudioSourceUrl))
+                bool isYouTubeEmbed = string.Equals(songRecord.PlaybackType, "YouTubeEmbed", StringComparison.OrdinalIgnoreCase) &&
+                                      songRecord.IsEmbedPublishPermitted &&
+                                      !string.IsNullOrWhiteSpace(songRecord.ExternalVideoId);
+
+                if (!isYouTubeEmbed &&
+                    (!songRecord.IsDistributionAuthorized ||
+                     !songRecord.IsDownloadPermitted ||
+                     string.IsNullOrWhiteSpace(songRecord.AuthorizedAudioSourceUrl)))
                 {
                     throw new InvalidOperationException(
                         !string.IsNullOrWhiteSpace(songRecord.ProviderStreamingUrl)
@@ -578,66 +583,98 @@ namespace MusicPlatform.API.Services.Import
                     throw new InvalidOperationException($"Duplicate song detected: {metaDup.Reason}");
                 }
 
-                // Stage 3: Audio Acquisition from authorized provider
-                await UpdateProgressAsync(38, "Acquiring audio from authorized source", ImportSongStatus.AudioAvailable);
-                var provider = audioProviders.FirstOrDefault(p => p.CanHandle(songRecord.ProviderConfig, songRecord));
-                if (provider == null)
+                string uploadedFileKey;
+                string normalizedContentType;
+                long audioFileSize = 0;
+                string? checksum = null;
+                string? storedArtworkKey;
+                string detectedFormat = "youtube";
+
+                if (isYouTubeEmbed)
                 {
-                    throw new InvalidOperationException("No authorized audio provider can handle this source.");
-                }
+                    await UpdateProgressAsync(60, "Preparing official YouTube IFrame embed", ImportSongStatus.AudioAvailable);
+                    var existingYtDup = await db.Songs.AsNoTracking()
+                        .FirstOrDefaultAsync(s => s.ExternalVideoId == songRecord.ExternalVideoId &&
+                                                  (!songRecord.UpdateExistingRequested || s.Id != songRecord.DuplicateSongId), ct);
+                    if (existingYtDup != null)
+                    {
+                        songRecord.IsDuplicate = true;
+                        songRecord.DuplicateSongId = existingYtDup.Id;
+                        songRecord.DuplicateReason = $"YouTube video '{songRecord.ExternalVideoId}' already exists in catalog.";
+                        throw new InvalidOperationException(songRecord.DuplicateReason);
+                    }
 
-                var audioResult = await provider.FetchAuthorizedAudioAsync(songRecord.ProviderConfig, songRecord, ct);
-                if (!audioResult.Success || audioResult.AudioStream == null)
+                    uploadedFileKey = $"yt:{songRecord.ExternalVideoId}";
+                    normalizedContentType = "video/youtube";
+                    storedArtworkKey = songRecord.ArtworkUrl;
+                }
+                else
                 {
-                    throw new InvalidOperationException(audioResult.ErrorMessage ?? "Failed to acquire authorized audio.");
+                    // Stage 3: Audio Acquisition from authorized provider
+                    await UpdateProgressAsync(38, "Acquiring audio from authorized source", ImportSongStatus.AudioAvailable);
+                    var provider = audioProviders.FirstOrDefault(p => p.CanHandle(songRecord.ProviderConfig, songRecord));
+                    if (provider == null)
+                    {
+                        throw new InvalidOperationException("No authorized audio provider can handle this source.");
+                    }
+
+                    var audioResult = await provider.FetchAuthorizedAudioAsync(songRecord.ProviderConfig, songRecord, ct);
+                    if (!audioResult.Success || audioResult.AudioStream == null)
+                    {
+                        throw new InvalidOperationException(audioResult.ErrorMessage ?? "Failed to acquire authorized audio.");
+                    }
+
+                    await using var audioStream = audioResult.AudioStream;
+
+                    // Stage 4: Audio Validation & Checksum
+                    await UpdateProgressAsync(55, "Validating audio format, size, and SHA-256 checksum", ImportSongStatus.AudioAvailable);
+                    var (isValidAudio, fmt, ctType, validationError) = AudioValidationHelper.ValidateAudioStream(
+                        audioStream,
+                        audioResult.FileName,
+                        audioResult.ContentType);
+
+                    if (!isValidAudio)
+                    {
+                        throw new InvalidOperationException(validationError ?? "Invalid audio file.");
+                    }
+
+                    detectedFormat = fmt;
+                    normalizedContentType = ctType;
+                    audioFileSize = audioResult.FileSize;
+
+                    checksum = await AudioValidationHelper.ComputeSha256Async(audioStream, ct);
+                    songRecord.FileChecksumSha256 = checksum;
+                    songRecord.AudioFormat = detectedFormat;
+
+                    var checksumDup = await duplicateService.CheckCatalogDuplicateAsync(
+                        songRecord.Title,
+                        artistDisplay,
+                        albumDisplay,
+                        checksum,
+                        songRecord.UpdateExistingRequested ? songRecord.DuplicateSongId : null,
+                        ct);
+
+                    if (checksumDup.IsDuplicate && !songRecord.UpdateExistingRequested)
+                    {
+                        songRecord.IsDuplicate = true;
+                        songRecord.DuplicateSongId = checksumDup.ExistingSongId;
+                        songRecord.DuplicateReason = checksumDup.Reason;
+                        throw new InvalidOperationException($"Exact binary checksum duplicate detected: {checksumDup.Reason}");
+                    }
+
+                    // Stage 5: Storage Upload (Artwork + Audio to Cloudflare R2)
+                    await UpdateProgressAsync(70, "Uploading licensed artwork to Cloudflare R2", ImportSongStatus.Uploading);
+                    storedArtworkKey = await TryUploadArtworkToR2Async(
+                        songRecord.ArtworkUrl,
+                        storageService,
+                        httpClientFactory,
+                        localCatalogProvider,
+                        ct);
+
+                    await UpdateProgressAsync(84, "Uploading audio stream to Cloudflare R2", ImportSongStatus.Uploading);
+                    audioStream.Position = 0;
+                    uploadedFileKey = await storageService.UploadFileAsync(audioStream, audioResult.FileName, normalizedContentType);
                 }
-
-                await using var audioStream = audioResult.AudioStream;
-
-                // Stage 4: Audio Validation & Checksum
-                await UpdateProgressAsync(55, "Validating audio format, size, and SHA-256 checksum", ImportSongStatus.AudioAvailable);
-                var (isValidAudio, detectedFormat, normalizedContentType, validationError) = AudioValidationHelper.ValidateAudioStream(
-                    audioStream,
-                    audioResult.FileName,
-                    audioResult.ContentType);
-
-                if (!isValidAudio)
-                {
-                    throw new InvalidOperationException(validationError ?? "Invalid audio file.");
-                }
-
-                var checksum = await AudioValidationHelper.ComputeSha256Async(audioStream, ct);
-                songRecord.FileChecksumSha256 = checksum;
-                songRecord.AudioFormat = detectedFormat;
-
-                var checksumDup = await duplicateService.CheckCatalogDuplicateAsync(
-                    songRecord.Title,
-                    artistDisplay,
-                    albumDisplay,
-                    checksum,
-                    songRecord.UpdateExistingRequested ? songRecord.DuplicateSongId : null,
-                    ct);
-
-                if (checksumDup.IsDuplicate && !songRecord.UpdateExistingRequested)
-                {
-                    songRecord.IsDuplicate = true;
-                    songRecord.DuplicateSongId = checksumDup.ExistingSongId;
-                    songRecord.DuplicateReason = checksumDup.Reason;
-                    throw new InvalidOperationException($"Exact binary checksum duplicate detected: {checksumDup.Reason}");
-                }
-
-                // Stage 5: Storage Upload (Artwork + Audio to Cloudflare R2)
-                await UpdateProgressAsync(70, "Uploading licensed artwork to Cloudflare R2", ImportSongStatus.Uploading);
-                string? storedArtworkKey = await TryUploadArtworkToR2Async(
-                    songRecord.ArtworkUrl,
-                    storageService,
-                    httpClientFactory,
-                    localCatalogProvider,
-                    ct);
-
-                await UpdateProgressAsync(84, "Uploading audio stream to Cloudflare R2", ImportSongStatus.Uploading);
-                audioStream.Position = 0;
-                var uploadedFileKey = await storageService.UploadFileAsync(audioStream, audioResult.FileName, normalizedContentType);
 
                 // Stage 6: Database Save (Imported -> Pending Approval or Published)
                 await UpdateProgressAsync(94, "Saving metadata and entity relationships", ImportSongStatus.Imported);
@@ -673,7 +710,7 @@ namespace MusicPlatform.API.Services.Import
                     catalogSong.FileKey = uploadedFileKey;
                     catalogSong.ContentType = normalizedContentType;
                     catalogSong.Duration = songRecord.EstimatedDuration ?? catalogSong.Duration;
-                    catalogSong.FileSize = audioResult.FileSize;
+                    catalogSong.FileSize = audioFileSize;
                     if (!string.IsNullOrWhiteSpace(storedArtworkKey))
                         catalogSong.ArtworkUri = storedArtworkKey;
                     catalogSong.Singer = songRecord.Singer;
@@ -684,7 +721,9 @@ namespace MusicPlatform.API.Services.Import
                     catalogSong.Genre = songRecord.Genre;
                     catalogSong.ChecksumSha256 = checksum;
                     catalogSong.SourceName = songRecord.SourceName;
-                    catalogSong.LicenseStatus = "Authorized";
+                    catalogSong.LicenseStatus = isYouTubeEmbed ? "YouTubeOfficialEmbed" : "Authorized";
+                    catalogSong.PlaybackType = isYouTubeEmbed ? "YouTubeEmbed" : "R2Audio";
+                    catalogSong.ExternalVideoId = isYouTubeEmbed ? songRecord.ExternalVideoId : null;
                     catalogSong.IsPublished = req.AutoPublish || catalogSong.IsPublished;
                     catalogSong.ArtistId = artistEntity.Id;
                     catalogSong.AlbumId = albumEntity?.Id;
@@ -705,7 +744,7 @@ namespace MusicPlatform.API.Services.Import
                         FileKey = uploadedFileKey,
                         ContentType = normalizedContentType,
                         Duration = songRecord.EstimatedDuration ?? 0,
-                        FileSize = audioResult.FileSize,
+                        FileSize = audioFileSize,
                         ArtworkUri = storedArtworkKey,
                         Singer = songRecord.Singer,
                         MusicDirector = songRecord.MusicDirector,
@@ -715,7 +754,9 @@ namespace MusicPlatform.API.Services.Import
                         Genre = songRecord.Genre,
                         ChecksumSha256 = checksum,
                         SourceName = songRecord.SourceName,
-                        LicenseStatus = "Authorized",
+                        LicenseStatus = isYouTubeEmbed ? "YouTubeOfficialEmbed" : "Authorized",
+                        PlaybackType = isYouTubeEmbed ? "YouTubeEmbed" : "R2Audio",
+                        ExternalVideoId = isYouTubeEmbed ? songRecord.ExternalVideoId : null,
                         IsPublished = req.AutoPublish,
                         ArtistId = artistEntity.Id,
                         AlbumId = albumEntity?.Id,
@@ -760,7 +801,9 @@ namespace MusicPlatform.API.Services.Import
                     SourceInfo = songRecord.SourceName,
                     RightsVerificationStatus = songRecord.LicenseStatus,
                     FinalStatus = finalSongStatus.ToString(),
-                    Details = $"Uploaded to R2 ({uploadedFileKey}), format={detectedFormat}, size={audioResult.FileSize} bytes."
+                    Details = isYouTubeEmbed
+                        ? $"Linked YouTube Official IFrame Embed (videoId={songRecord.ExternalVideoId})."
+                        : $"Uploaded to R2 ({uploadedFileKey}), format={detectedFormat}, size={audioFileSize} bytes."
                 });
 
                 await db.SaveChangesAsync(ct);
