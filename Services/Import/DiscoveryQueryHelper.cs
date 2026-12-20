@@ -78,57 +78,20 @@ namespace MusicPlatform.API.Services.Import
 
         public static List<BrowserReferenceLink> BuildBrowserReferenceLinks(string rawOrCleanQuery, IReadOnlyList<string>? hints = null)
         {
-            var (clean, parsedHints) = NormalizeQuery(rawOrCleanQuery);
-            var effectiveHints = hints != null && hints.Count > 0 ? hints : parsedHints;
+            var (clean, _) = NormalizeQuery(rawOrCleanQuery);
             var q = string.IsNullOrWhiteSpace(clean) ? "Tamil" : clean;
             var encoded = Uri.EscapeDataString(q);
 
-            var links = new List<BrowserReferenceLink>
+            return new List<BrowserReferenceLink>
             {
                 new BrowserReferenceLink
-                {
-                    Label = "Open on Apple Music / iTunes",
-                    Url = $"https://music.apple.com/in/search?term={encoded}",
-                    SourceType = "OfficialCatalog",
-                    PermissionNote = "Official catalog & metadata reference; attach your licensed audio file or URL to import."
-                },
-                new BrowserReferenceLink
-                {
-                    Label = "Open on MusicBrainz (Open Encyclopedia)",
-                    Url = $"https://musicbrainz.org/search?query={encoded}&type=release",
-                    SourceType = "OpenMetadata",
-                    PermissionNote = "Open metadata catalog (CC0 metadata)."
-                },
-                new BrowserReferenceLink
-                {
-                    Label = "Open on Audius (Open Streaming)",
-                    Url = $"https://audius.co/search/{encoded}",
-                    SourceType = "OpenStreaming",
-                    PermissionNote = "Official zero-key streaming catalog."
-                },
-                new BrowserReferenceLink
-                {
-                    Label = "Search YouTube Official Music",
-                    Url = $"https://www.youtube.com/results?search_query={Uri.EscapeDataString(q + " official audio song")}",
-                    SourceType = "OfficialEmbed",
-                    PermissionNote = "Paste any official YouTube track link back into the Import Center to play via YouTube IFrame Player."
-                }
-            };
-
-            if (effectiveHints.Any(h => h.Contains("masstamilan", StringComparison.OrdinalIgnoreCase)) ||
-                q.Contains("tamil", StringComparison.OrdinalIgnoreCase) ||
-                effectiveHints.Count == 0)
-            {
-                links.Add(new BrowserReferenceLink
                 {
                     Label = "Open MassTamilan Reference Search in Browser",
                     Url = $"https://www.masstamilan.dev/search?keyword={encoded}",
                     SourceType = "ExternalBrowserReference",
-                    PermissionNote = "Opens in your browser for reference only. Only import audio you hold distribution rights for."
-                });
-            }
-
-            return links;
+                    PermissionNote = "Opens MassTamilan in your browser for metadata reference only. Audio downloads are disabled; upload licensed files you own."
+                }
+            };
         }
     }
 }

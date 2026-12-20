@@ -45,123 +45,34 @@ namespace MusicPlatform.API.Services.Import
 
         public async Task EnsureDefaultProvidersSeededAsync(CancellationToken ct = default)
         {
-            var existingKeys = await _context.MusicProviderConfigs
-                .Select(p => p.ProviderKey)
+            // Remove all providers other than MassTamilan cleanly (preserving discovered songs safely)
+            var nonMassTamilanProviders = await _context.MusicProviderConfigs
+                .Where(p => !p.ProviderKey.Contains("masstamilan"))
                 .ToListAsync(ct);
 
-            var defaults = new List<MusicProviderConfig>
+            bool changed = false;
+            if (nonMassTamilanProviders.Count > 0)
             {
-                new MusicProviderConfig
+                var removeIds = nonMassTamilanProviders.Select(p => p.Id).ToList();
+                var linkedDiscovered = await _context.DiscoveredSongs
+                    .Where(d => d.ProviderConfigId.HasValue && removeIds.Contains(d.ProviderConfigId.Value))
+                    .ToListAsync(ct);
+
+                foreach (var d in linkedDiscovered)
                 {
-                    Id = Guid.NewGuid(),
-                    Name = "Audius Open Music (Zero-Key Full Stream)",
-                    ProviderKey = "audius-open-api",
-                    ProviderType = MusicProviderType.LicensedDiscoveryAndAudio,
-                    BaseUrl = "https://api.audius.co",
-                    ApiEndpoint = "/v1/tracks/search",
-                    IsEnabled = true,
-                    IsDiscoveryAllowed = true,
-                    IsAudioDownloadAuthorized = false,
-                    RequiresWrittenAuthorization = false,
-                    WrittenAuthorizationRef = "Audius Public Streaming API",
-                    LicenseNotes = "Official zero-key public music streaming API. Plays full tracks directly via api.audius.co stream endpoints.",
-                    Priority = 1
-                },
-                new MusicProviderConfig
-                {
-                    Id = Guid.NewGuid(),
-                    Name = "YouTube Official Music (Free Tier IFrame)",
-                    ProviderKey = "youtube-official-api",
-                    ProviderType = MusicProviderType.YouTubeOfficialApi,
-                    BaseUrl = "https://www.googleapis.com/youtube/v3",
-                    ApiEndpoint = "/search",
-                    CredentialEnvVarName = "YOUTUBE_API_KEY",
-                    IsEnabled = true,
-                    IsDiscoveryAllowed = true,
-                    IsAudioDownloadAuthorized = false,
-                    RequiresWrittenAuthorization = false,
-                    WrittenAuthorizationRef = "YouTube Data API v3 + Official IFrame Player API",
-                    LicenseNotes = "Free tier (10,000 units/day). Searches official embeddable music videos and plays full songs via YouTube IFrame Player without downloading audio.",
-                    Priority = 1
-                },
-                new MusicProviderConfig
-                {
-                    Id = Guid.NewGuid(),
-                    Name = "Local Authorized Catalog",
-                    ProviderKey = "local-authorized-catalog",
-                    ProviderType = MusicProviderType.LocalAuthorizedStaging,
-                    BaseUrl = "local://authorized-catalog",
-                    IsEnabled = true,
-                    IsDiscoveryAllowed = true,
-                    IsAudioDownloadAuthorized = true,
-                    RequiresWrittenAuthorization = false,
-                    WrittenAuthorizationRef = "Platform Owner Master Rights",
-                    LicenseNotes = "Licensed audio files and catalog.json stored in configured AuthorizedCatalog directory.",
-                    Priority = 1
-                },
-                new MusicProviderConfig
-                {
-                    Id = Guid.NewGuid(),
-                    Name = "Internet Archive (Open-Licensed Audio)",
-                    ProviderKey = "internet-archive-open-audio",
-                    ProviderType = MusicProviderType.LicensedDiscoveryAndAudio,
-                    BaseUrl = "https://archive.org",
-                    ApiEndpoint = "/advancedsearch.php",
-                    IsEnabled = true,
-                    IsDiscoveryAllowed = true,
-                    IsAudioDownloadAuthorized = true,
-                    RequiresWrittenAuthorization = false,
-                    WrittenAuthorizationRef = "Creative Commons BY/BY-SA & Public Domain",
-                    LicenseNotes = "Official Internet Archive audio strictly filtered to Public Domain and Creative Commons BY / BY-SA / CC0 licenses.",
-                    Priority = 2
-                },
-                new MusicProviderConfig
-                {
-                    Id = Guid.NewGuid(),
-                    Name = "iTunes Official Music Catalog",
-                    ProviderKey = "itunes-official-api",
-                    ProviderType = MusicProviderType.OfficialMetadataAndStreamOnly,
-                    BaseUrl = "https://itunes.apple.com",
-                    ApiEndpoint = "/search",
-                    IsEnabled = true,
-                    IsDiscoveryAllowed = true,
-                    IsAudioDownloadAuthorized = false,
-                    RequiresWrittenAuthorization = false,
-                    LicenseNotes = "Official Apple iTunes metadata and streaming/preview links. Audio download is disabled unless admin supplies a licensed audio file.",
-                    Priority = 4
-                },
-                new MusicProviderConfig
-                {
-                    Id = Guid.NewGuid(),
-                    Name = "Jamendo Licensed Catalog API",
-                    ProviderKey = "jamendo-cc-api",
-                    ProviderType = MusicProviderType.LicensedDiscoveryAndAudio,
-                    BaseUrl = "https://api.jamendo.com",
-                    ApiEndpoint = "/v3.0/tracks/?client_id={credential}&format=json&limit={limit}&search={query}&audioformat=mp32",
-                    CredentialEnvVarName = "JAMENDO_CLIENT_ID",
-                    IsEnabled = false,
-                    IsDiscoveryAllowed = true,
-                    IsAudioDownloadAuthorized = true,
-                    RequiresWrittenAuthorization = false,
-                    LicenseNotes = "Creative Commons / Licensed API distribution. Set JAMENDO_CLIENT_ID environment variable and enable provider.",
-                    Priority = 3
-                },
-                new MusicProviderConfig
-                {
-                    Id = Guid.NewGuid(),
-                    Name = "MusicBrainz Open Encyclopedia",
-                    ProviderKey = "musicbrainz-open-api",
-                    ProviderType = MusicProviderType.OfficialMetadataAndStreamOnly,
-                    BaseUrl = "https://musicbrainz.org",
-                    ApiEndpoint = "/ws/2/release/",
-                    IsEnabled = true,
-                    IsDiscoveryAllowed = true,
-                    IsAudioDownloadAuthorized = false,
-                    RequiresWrittenAuthorization = false,
-                    LicenseNotes = "Open CC0 album & track metadata from MusicBrainz + Cover Art Archive. Audio upload/license supplied by admin.",
-                    Priority = 4
-                },
-                new MusicProviderConfig
+                    d.ProviderConfigId = null;
+                }
+
+                _context.MusicProviderConfigs.RemoveRange(nonMassTamilanProviders);
+                changed = true;
+            }
+
+            var hasMassTamilan = await _context.MusicProviderConfigs
+                .AnyAsync(p => p.ProviderKey == "masstamilan-reference" || p.ProviderKey.Contains("masstamilan"), ct);
+
+            if (!hasMassTamilan)
+            {
+                _context.MusicProviderConfigs.Add(new MusicProviderConfig
                 {
                     Id = Guid.NewGuid(),
                     Name = "MassTamilan (Metadata Reference)",
@@ -175,21 +86,12 @@ namespace MusicPlatform.API.Services.Import
                     RequiresWrittenAuthorization = true,
                     WrittenAuthorizationRef = null,
                     LicenseNotes = "Public metadata reference only subject to terms and written authorization. Audio link extraction and downloads are strictly disabled.",
-                    Priority = 5
-                }
-            };
-
-            bool added = false;
-            foreach (var def in defaults)
-            {
-                if (!existingKeys.Contains(def.ProviderKey))
-                {
-                    _context.MusicProviderConfigs.Add(def);
-                    added = true;
-                }
+                    Priority = 1
+                });
+                changed = true;
             }
 
-            if (added)
+            if (changed)
             {
                 await _context.SaveChangesAsync(ct);
             }
@@ -307,41 +209,48 @@ namespace MusicPlatform.API.Services.Import
 
             var configs = await _context.MusicProviderConfigs
                 .Where(p => p.IsEnabled && p.IsDiscoveryAllowed)
+                .OrderBy(p => p.Priority)
                 .ToListAsync(ct);
 
             var albums = new List<AlbumDiscoveryItem>();
 
-            var itunesProvider = _providers.OfType<ITunesSearchDiscoveryProvider>().FirstOrDefault();
-            var itunesConfig = configs.FirstOrDefault(c => c.ProviderKey.Contains("itunes", StringComparison.OrdinalIgnoreCase));
-            if (itunesProvider != null && itunesConfig != null)
+            foreach (var cfg in configs)
             {
-                try
-                {
-                    var found = await itunesProvider.DiscoverAlbumsAsync(itunesConfig, cleanedQuery, ct);
-                    albums.AddRange(found);
-                    response.ProviderMessages.Add($"iTunes: found {found.Count} matching album(s).");
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Album search failed for iTunes");
-                    response.ProviderMessages.Add($"iTunes album search failed: {ex.Message}");
-                }
-            }
+                var adapter = _providers.FirstOrDefault(p => p.CanHandle(cfg));
+                if (adapter == null) continue;
 
-            var mbProvider = _providers.OfType<MusicBrainzDiscoveryProvider>().FirstOrDefault();
-            var mbConfig = configs.FirstOrDefault(c => c.ProviderKey.Contains("musicbrainz", StringComparison.OrdinalIgnoreCase));
-            if (mbProvider != null && mbConfig != null)
-            {
                 try
                 {
-                    var found = await mbProvider.DiscoverAlbumsAsync(mbConfig, cleanedQuery, ct);
-                    albums.AddRange(found);
-                    response.ProviderMessages.Add($"MusicBrainz: found {found.Count} matching release(s).");
+                    var batch = await adapter.DiscoverAsync(cfg, cleanedQuery, ct);
+                    if (!string.IsNullOrWhiteSpace(batch.Message))
+                        response.ProviderMessages.Add(batch.Message);
+
+                    foreach (var item in batch.Items)
+                    {
+                        var albName = !string.IsNullOrWhiteSpace(item.AlbumName) ? item.AlbumName : item.Title;
+                        albums.Add(new AlbumDiscoveryItem
+                        {
+                            AlbumKey = item.ExternalSourceId ?? $"{cfg.ProviderKey}:{albName}",
+                            ProviderKey = cfg.ProviderKey,
+                            SourceName = cfg.Name,
+                            SourceUrl = item.SourceUrl ?? cfg.BaseUrl,
+                            Title = albName,
+                            Artist = !string.IsNullOrWhiteSpace(item.MusicDirector) ? item.MusicDirector : item.Singer,
+                            ReleaseYear = item.ReleaseYear,
+                            TrackCount = 0,
+                            Genre = item.Genre,
+                            ArtworkUrl = item.ArtworkUrl,
+                            Language = item.Language,
+                            CanLoadTracksDirectly = true,
+                            IsDownloadPermitted = false,
+                            LicenseStatus = item.LicenseStatus
+                        });
+                    }
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "Album search failed for MusicBrainz");
-                    response.ProviderMessages.Add($"MusicBrainz album search failed: {ex.Message}");
+                    _logger.LogWarning(ex, "Album search failed for {Provider}", cfg.Name);
+                    response.ProviderMessages.Add($"{cfg.Name} album search failed: {ex.Message}");
                 }
             }
 
@@ -362,52 +271,20 @@ namespace MusicPlatform.API.Services.Import
             await EnsureDefaultProvidersSeededAsync(ct);
 
             var summary = new DiscoveryExecutionSummary { Page = 1, PageSize = 50 };
-            var items = new List<DiscoveredMetadataItem>();
-            MusicProviderConfig? sourceConfig = null;
+            var albumTerm = (request.AlbumTitle ?? request.AlbumKey).Trim();
 
-            if (request.AlbumKey.StartsWith("itunes:", StringComparison.OrdinalIgnoreCase))
-            {
-                var itunesProvider = _providers.OfType<ITunesSearchDiscoveryProvider>().FirstOrDefault();
-                sourceConfig = await _context.MusicProviderConfigs
-                    .FirstOrDefaultAsync(c => c.ProviderKey.Contains("itunes"), ct);
-                if (itunesProvider != null)
-                {
-                    items = await itunesProvider.GetAlbumTracksAsync(request.AlbumKey, request.Language ?? "Tamil", ct);
-                    summary.ProviderMessages.Add($"Loaded {items.Count} track(s) from iTunes album lookup.");
-                }
-            }
-            else if (request.AlbumKey.StartsWith("mb:", StringComparison.OrdinalIgnoreCase))
-            {
-                var mbProvider = _providers.OfType<MusicBrainzDiscoveryProvider>().FirstOrDefault();
-                sourceConfig = await _context.MusicProviderConfigs
-                    .FirstOrDefaultAsync(c => c.ProviderKey.Contains("musicbrainz"), ct);
-                if (mbProvider != null)
-                {
-                    items = await mbProvider.GetReleaseTracksAsync(request.AlbumKey, request.Language ?? "Tamil", ct);
-                    summary.ProviderMessages.Add($"Loaded {items.Count} track(s) from MusicBrainz release lookup.");
-                }
-            }
+            var matching = await _context.DiscoveredSongs
+                .Where(d => d.AlbumName.Contains(albumTerm) ||
+                            d.MovieName.Contains(albumTerm) ||
+                            (d.ExternalSourceId != null && d.ExternalSourceId == request.AlbumKey))
+                .OrderBy(d => d.Title)
+                .Take(50)
+                .ToListAsync(ct);
 
-            var dummyConfig = sourceConfig ?? new MusicProviderConfig
-            {
-                Id = Guid.Empty,
-                Name = items.FirstOrDefault()?.SourceName ?? "Album Discovery"
-            };
-
-            foreach (var item in items)
-            {
-                var entity = await UpsertDiscoveredItemAsync(
-                    sourceConfig != null ? dummyConfig : null,
-                    item,
-                    summary,
-                    adminIdentity,
-                    ct);
-                summary.Songs.Add(entity);
-            }
-
-            await _context.SaveChangesAsync(ct);
-            summary.TotalDiscovered = summary.Songs.Count;
+            summary.Songs = matching;
+            summary.TotalDiscovered = matching.Count;
             summary.TotalPages = 1;
+            summary.ProviderMessages.Add($"Loaded {matching.Count} stored track(s) matching '{albumTerm}'.");
             return summary;
         }
 

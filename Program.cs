@@ -63,15 +63,8 @@ builder.Services.AddScoped<IMusicDiscoveryService, MusicDiscoveryService>();
 builder.Services.AddScoped<IAiImportChatbotService, AiImportChatbotService>();
 
 builder.Services.AddScoped<LocalAuthorizedCatalogProvider>();
-builder.Services.AddScoped<IMusicDiscoveryProvider>(sp => sp.GetRequiredService<LocalAuthorizedCatalogProvider>());
 builder.Services.AddScoped<IAuthorizedAudioProvider>(sp => sp.GetRequiredService<LocalAuthorizedCatalogProvider>());
-builder.Services.AddScoped<IMusicDiscoveryProvider, AudiusDiscoveryProvider>();
-builder.Services.AddScoped<IMusicDiscoveryProvider, YouTubeDiscoveryProvider>();
-builder.Services.AddScoped<IMusicDiscoveryProvider, InternetArchiveAudioDiscoveryProvider>();
-builder.Services.AddScoped<IMusicDiscoveryProvider, ITunesSearchDiscoveryProvider>();
-builder.Services.AddScoped<IMusicDiscoveryProvider, MusicBrainzDiscoveryProvider>();
 builder.Services.AddScoped<IMusicDiscoveryProvider, MassTamilanReferenceDiscoveryProvider>();
-builder.Services.AddScoped<IMusicDiscoveryProvider, ConfigurableFeedDiscoveryProvider>();
 
 builder.Services.AddSingleton<IImportQueueService, ImportQueueService>();
 builder.Services.AddHostedService<AudioImportWorker>();
