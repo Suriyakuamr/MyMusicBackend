@@ -78,20 +78,113 @@ namespace MusicPlatform.API.Services.Import
 
         public static List<BrowserReferenceLink> BuildBrowserReferenceLinks(string rawOrCleanQuery, IReadOnlyList<string>? hints = null)
         {
+            if (Uri.TryCreate(rawOrCleanQuery?.Trim(), UriKind.Absolute, out var directUri) &&
+                (directUri.Scheme == Uri.UriSchemeHttp || directUri.Scheme == Uri.UriSchemeHttps))
+            {
+                return new List<BrowserReferenceLink>
+                {
+                    new BrowserReferenceLink
+                    {
+                        Label = "Open Direct Song Page in Browser",
+                        Url = directUri.ToString(),
+                        SourceType = "ExternalBrowserReference",
+                        PermissionNote = "Opens the exact unique song URL in your browser."
+                    }
+                };
+            }
+
             var (clean, _) = NormalizeQuery(rawOrCleanQuery);
             var q = string.IsNullOrWhiteSpace(clean) ? "Tamil" : clean;
+            var googleQuery = Uri.EscapeDataString($"site:masstamilan.dev {q}");
             var encoded = Uri.EscapeDataString(q);
 
             return new List<BrowserReferenceLink>
             {
                 new BrowserReferenceLink
                 {
-                    Label = "Open MassTamilan Reference Search in Browser",
+                    Label = "Find Exact MassTamilan Page (Google)",
+                    Url = $"https://www.google.com/search?q={googleQuery}",
+                    SourceType = "ExternalBrowserReference",
+                    PermissionNote = "Finds exact unique MassTamilan song/album URLs (including -indie-2026-songs slugs) without guessing paths."
+                },
+                new BrowserReferenceLink
+                {
+                    Label = "Search MassTamilan Directly",
                     Url = $"https://www.masstamilan.dev/search?keyword={encoded}",
                     SourceType = "ExternalBrowserReference",
-                    PermissionNote = "Opens MassTamilan in your browser for metadata reference only. Audio downloads are disabled; upload licensed files you own."
+                    PermissionNote = "Opens MassTamilan's direct keyword search in your browser."
                 }
             };
+        }
+
+        public static (bool HasValidSlug, string Title, int? ReleaseYear, string? Genre) ParseMetadataFromUrlSlug(Uri targetUri)
+        {
+            if (targetUri == null)
+                return (false, string.Empty, null, null);
+
+            var segments = targetUri.AbsolutePath
+                .Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length == 0)
+                return (false, string.Empty, null, null);
+
+            var last = Uri.UnescapeDataString(segments[^1]).Trim();
+            // Strip web file extension if present
+            last = Regex.Replace(last, @"\.(html?|php|aspx)$", "", RegexOptions.IgnoreCase);
+            if (string.IsNullOrWhiteSpace(last) ||
+                last.Equals("search", StringComparison.OrdinalIgnoreCase) ||
+                last.Equals("index", StringComparison.OrdinalIgnoreCase))
+            {
+                return (false, string.Empty, null, null);
+            }
+
+            var rawTokens = last.Split(new[] { '-', '_', '+' }, StringSplitOptions.RemoveEmptyEntries);
+            if (rawTokens.Length == 0)
+                return (false, string.Empty, null, null);
+
+            int? releaseYear = null;
+            string? genre = null;
+            var titleTokens = new List<string>();
+
+            var descriptorTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "songs", "song", "download", "mp3", "indie", "tamil", "hindi",
+                "telugu", "malayalam", "kannada", "album", "ost", "masstamilan"
+            };
+
+            foreach (var tok in rawTokens)
+            {
+                if (!releaseYear.HasValue && Regex.IsMatch(tok, @"^(19\d{2}|20\d{2})$") && int.TryParse(tok, out var yr))
+                {
+                    releaseYear = yr;
+                    continue;
+                }
+
+                if (string.Equals(tok, "indie", StringComparison.OrdinalIgnoreCase))
+                {
+                    genre = "Indie";
+                    continue;
+                }
+
+                if (descriptorTokens.Contains(tok))
+                {
+                    continue;
+                }
+
+                titleTokens.Add(tok);
+            }
+
+            if (titleTokens.Count == 0)
+            {
+                titleTokens.AddRange(rawTokens.Where(t => !Regex.IsMatch(t, @"^(19\d{2}|20\d{2})$")));
+            }
+
+            if (titleTokens.Count == 0)
+                return (false, string.Empty, releaseYear, genre);
+
+            var formattedWords = titleTokens.Select(w =>
+                w.Length <= 1 ? w.ToUpperInvariant() : char.ToUpperInvariant(w[0]) + w[1..].ToLowerInvariant());
+            var title = string.Join(" ", formattedWords).Trim();
+            return (!string.IsNullOrWhiteSpace(title), title, releaseYear, genre);
         }
     }
 }

@@ -139,13 +139,8 @@ namespace MusicPlatform.API.Controllers
                     var robotsTxt = await robotsResp.Content.ReadAsStringAsync(ct);
                     if (IsPathDisallowedByRobots(robotsTxt, targetUri.AbsolutePath))
                     {
-                        return Ok(new BrowserInspectUrlResponse
-                        {
-                            Success = false,
-                            SourceUrl = targetUri.ToString(),
-                            SiteBlockedOrRestricted = true,
-                            Message = "This site's robots.txt restricts automated reading. Open the page in your browser and select any authorized audio files directly below."
-                        });
+                        return Ok(await TryStageFromSlugFallbackAsync(
+                            targetUri, request, "robots.txt restricts automated reading", admin, ct));
                     }
                 }
             }
@@ -164,23 +159,14 @@ namespace MusicPlatform.API.Controllers
                     resp.StatusCode == HttpStatusCode.ServiceUnavailable ||
                     resp.StatusCode == (HttpStatusCode)429)
                 {
-                    return Ok(new BrowserInspectUrlResponse
-                    {
-                        Success = false,
-                        SourceUrl = targetUri.ToString(),
-                        SiteBlockedOrRestricted = true,
-                        Message = $"Source returned HTTP {(int)resp.StatusCode} (access restricted/rate-limited). Restrictions are never bypassed; open the page in your browser and attach authorized audio files manually."
-                    });
+                    return Ok(await TryStageFromSlugFallbackAsync(
+                        targetUri, request, $"HTTP {(int)resp.StatusCode} access/bot protection", admin, ct));
                 }
 
                 if (!resp.IsSuccessStatusCode)
                 {
-                    return Ok(new BrowserInspectUrlResponse
-                    {
-                        Success = false,
-                        SourceUrl = targetUri.ToString(),
-                        Message = $"Source returned HTTP {(int)resp.StatusCode}."
-                    });
+                    return Ok(await TryStageFromSlugFallbackAsync(
+                        targetUri, request, $"HTTP {(int)resp.StatusCode}", admin, ct));
                 }
 
                 var mediaType = resp.Content.Headers.ContentType?.MediaType ?? string.Empty;
@@ -254,13 +240,8 @@ namespace MusicPlatform.API.Controllers
                     html.Contains("g-recaptcha", StringComparison.OrdinalIgnoreCase) ||
                     html.Contains("hcaptcha", StringComparison.OrdinalIgnoreCase))
                 {
-                    return Ok(new BrowserInspectUrlResponse
-                    {
-                        Success = false,
-                        SourceUrl = targetUri.ToString(),
-                        SiteBlockedOrRestricted = true,
-                        Message = "Source presented a bot/CAPTCHA verification gate. Restrictions are respected; open the page in your browser and supply authorized files locally."
-                    });
+                    return Ok(await TryStageFromSlugFallbackAsync(
+                        targetUri, request, "Cloudflare/CAPTCHA browser verification", admin, ct));
                 }
 
                 var pageTitle = ExtractHtmlMeta(html, @"<meta[^>]+property=[""']og:title[""'][^>]+content=[""']([^""']+)[""']")
@@ -346,13 +327,94 @@ namespace MusicPlatform.API.Controllers
             }
             catch (Exception ex)
             {
-                return Ok(new BrowserInspectUrlResponse
+                return Ok(await TryStageFromSlugFallbackAsync(
+                    targetUri, request, ex.Message, admin, ct));
+            }
+        }
+
+        private async Task<BrowserInspectUrlResponse> TryStageFromSlugFallbackAsync(
+            Uri targetUri,
+            BrowserInspectUrlRequest request,
+            string restrictionReason,
+            string admin,
+            CancellationToken ct)
+        {
+            var (hasSlug, slugTitle, slugYear, slugGenre) = DiscoveryQueryHelper.ParseMetadataFromUrlSlug(targetUri);
+            if (!hasSlug)
+            {
+                return new BrowserInspectUrlResponse
                 {
                     Success = false,
                     SourceUrl = targetUri.ToString(),
-                    Message = $"Could not inspect page metadata cleanly ({ex.Message}). Use 'Open in Browser' and attach authorized files below."
-                });
+                    SiteBlockedOrRestricted = true,
+                    Message = $"Source restricted automated reading ({restrictionReason}). Open the page in your browser and attach authorized files locally."
+                };
             }
+
+            var urlStr = targetUri.ToString();
+            var existing = await _context.DiscoveredSongs
+                .FirstOrDefaultAsync(d => d.ExternalSourceId == urlStr || d.SourceUrl == urlStr, ct);
+
+            var title = !string.IsNullOrWhiteSpace(request.DefaultAlbum) ? request.DefaultAlbum.Trim() : slugTitle;
+            var singer = !string.IsNullOrWhiteSpace(request.DefaultArtist) ? request.DefaultArtist.Trim() : string.Empty;
+            var dup = await _duplicateDetection.CheckCatalogDuplicateAsync(title, singer, title, null, null, ct);
+
+            if (existing == null)
+            {
+                existing = new DiscoveredSong
+                {
+                    Id = Guid.NewGuid(),
+                    ExternalSourceId = urlStr,
+                    SourceName = targetUri.Host.Contains("masstamilan", StringComparison.OrdinalIgnoreCase)
+                        ? "MassTamilan (Metadata Reference)"
+                        : $"Browser Reference ({targetUri.Host})",
+                    SourceUrl = urlStr,
+                    Title = title,
+                    MovieName = title,
+                    AlbumName = title,
+                    Singer = singer,
+                    MusicDirector = singer,
+                    Language = "Tamil",
+                    ReleaseYear = slugYear,
+                    Genre = slugGenre,
+                    ProviderStreamingUrl = urlStr,
+                    IsDistributionAuthorized = false,
+                    IsDownloadPermitted = false,
+                    LicenseStatus = "MetadataAndStreamOnly",
+                    LicenseReference = "Unique song URL slug staged; click Attach Audio to upload a licensed audio file.",
+                    IsDuplicate = dup.IsDuplicate,
+                    DuplicateSongId = dup.ExistingSongId,
+                    DuplicateReason = dup.Reason,
+                    Status = ImportSongStatus.MetadataRetrieved,
+                    DiscoveredByAdmin = admin,
+                    DiscoveredAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow
+                };
+                _metadataEnrichment.OrganizeAndValidate(existing);
+                _context.DiscoveredSongs.Add(existing);
+            }
+            else
+            {
+                existing.IsDuplicate = dup.IsDuplicate;
+                existing.DuplicateSongId = dup.ExistingSongId;
+                existing.DuplicateReason = dup.Reason;
+                if (slugYear.HasValue && !existing.ReleaseYear.HasValue) existing.ReleaseYear = slugYear;
+                if (!string.IsNullOrWhiteSpace(slugGenre) && string.IsNullOrWhiteSpace(existing.Genre)) existing.Genre = slugGenre;
+                _metadataEnrichment.OrganizeAndValidate(existing);
+                existing.UpdatedAt = DateTime.UtcNow;
+            }
+
+            await _context.SaveChangesAsync(ct);
+
+            return new BrowserInspectUrlResponse
+            {
+                Success = true,
+                SourceUrl = urlStr,
+                PageTitle = title,
+                SiteBlockedOrRestricted = true,
+                Message = $"Source protected direct scraping ({restrictionReason}). Staged '{title}'{(slugYear.HasValue ? $" ({slugYear})" : "")} from its unique URL slug cleanly — click 'Attach Audio' or 'Edit Metadata' below.",
+                DiscoveredSongs = new List<DiscoveredSong> { existing }
+            };
         }
 
         [HttpGet("discovered")]

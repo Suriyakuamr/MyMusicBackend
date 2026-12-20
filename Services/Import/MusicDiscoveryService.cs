@@ -140,6 +140,48 @@ namespace MusicPlatform.API.Services.Import
                 PageSize = pageSize
             };
 
+            if (Uri.TryCreate(query.Query?.Trim(), UriKind.Absolute, out var queryUri) &&
+                (queryUri.Scheme == Uri.UriSchemeHttp || queryUri.Scheme == Uri.UriSchemeHttps))
+            {
+                var (hasSlug, slugTitle, slugYear, slugGenre) = DiscoveryQueryHelper.ParseMetadataFromUrlSlug(queryUri);
+                if (hasSlug)
+                {
+                    var refConfig = await _context.MusicProviderConfigs
+                        .FirstOrDefaultAsync(p => p.IsEnabled && p.IsDiscoveryAllowed, ct);
+
+                    var slugItem = new DiscoveredMetadataItem
+                    {
+                        ExternalSourceId = queryUri.ToString(),
+                        SourceName = queryUri.Host.Contains("masstamilan", StringComparison.OrdinalIgnoreCase)
+                            ? "MassTamilan (Metadata Reference)"
+                            : $"Reference URL ({queryUri.Host})",
+                        SourceUrl = queryUri.ToString(),
+                        Title = slugTitle,
+                        MovieName = slugTitle,
+                        AlbumName = slugTitle,
+                        Singer = query.Singer ?? string.Empty,
+                        MusicDirector = query.MusicDirector ?? string.Empty,
+                        Language = query.Language ?? "Tamil",
+                        ReleaseYear = slugYear,
+                        Genre = slugGenre,
+                        ProviderStreamingUrl = queryUri.ToString(),
+                        IsDistributionAuthorized = false,
+                        IsDownloadPermitted = false,
+                        LicenseStatus = "MetadataAndStreamOnly",
+                        LicenseReference = "Staged from unique song URL slug; attach licensed audio file to import."
+                    };
+
+                    var staged = await UpsertDiscoveredItemAsync(refConfig, slugItem, summary, adminIdentity, ct);
+                    staged.Status = ImportSongStatus.MetadataRetrieved;
+                    await _context.SaveChangesAsync(ct);
+
+                    summary.TotalPages = 1;
+                    summary.Songs = new List<DiscoveredSong> { staged };
+                    summary.ProviderMessages.Add($"Staged '{slugTitle}'{(slugYear.HasValue ? $" ({slugYear})" : "")} from unique URL slug ({queryUri.Host}). Click 'Attach Audio' to supply a licensed audio file.");
+                    return summary;
+                }
+            }
+
             var providersQuery = _context.MusicProviderConfigs
                 .Where(p => p.IsEnabled && p.IsDiscoveryAllowed)
                 .OrderBy(p => p.Priority)
