@@ -16,6 +16,8 @@ namespace MusicPlatform.API.Services.Import
     {
         Task EnsureDefaultProvidersSeededAsync(CancellationToken ct = default);
         Task<DiscoveryExecutionSummary> DiscoverAndStoreAsync(DiscoveryQuery query, string adminIdentity, CancellationToken ct = default);
+        Task<AlbumDiscoveryResponse> DiscoverAlbumsAsync(DiscoveryQuery query, CancellationToken ct = default);
+        Task<DiscoveryExecutionSummary> LoadAlbumTracksAsync(LoadAlbumTracksRequest request, string adminIdentity, CancellationToken ct = default);
         Task<DiscoveredSong> RegisterAuthorizedSongAsync(RegisterAuthorizedSongRequest request, string adminIdentity, CancellationToken ct = default);
     }
 
@@ -147,6 +149,21 @@ namespace MusicPlatform.API.Services.Import
                 new MusicProviderConfig
                 {
                     Id = Guid.NewGuid(),
+                    Name = "MusicBrainz Open Encyclopedia",
+                    ProviderKey = "musicbrainz-open-api",
+                    ProviderType = MusicProviderType.OfficialMetadataAndStreamOnly,
+                    BaseUrl = "https://musicbrainz.org",
+                    ApiEndpoint = "/ws/2/release/",
+                    IsEnabled = true,
+                    IsDiscoveryAllowed = true,
+                    IsAudioDownloadAuthorized = false,
+                    RequiresWrittenAuthorization = false,
+                    LicenseNotes = "Open CC0 album & track metadata from MusicBrainz + Cover Art Archive. Audio upload/license supplied by admin.",
+                    Priority = 4
+                },
+                new MusicProviderConfig
+                {
+                    Id = Guid.NewGuid(),
                     Name = "MassTamilan (Metadata Reference)",
                     ProviderKey = "masstamilan-reference",
                     ProviderType = MusicProviderType.DiscoveryReference,
@@ -230,130 +247,8 @@ namespace MusicPlatform.API.Services.Import
 
                 foreach (var item in batch.Items)
                 {
-                    summary.TotalDiscovered++;
-
-                    var existingDiscovered = await _context.DiscoveredSongs
-                        .FirstOrDefaultAsync(d =>
-                            (item.ExternalSourceId != null && d.SourceName == item.SourceName && d.ExternalSourceId == item.ExternalSourceId) ||
-                            (d.Title == item.Title && d.MovieName == item.MovieName && d.Singer == item.Singer), ct);
-
-                    var dupCheck = await _duplicateDetection.CheckCatalogDuplicateAsync(
-                        item.Title,
-                        !string.IsNullOrWhiteSpace(item.Singer) ? item.Singer : item.MusicDirector,
-                        !string.IsNullOrWhiteSpace(item.MovieName) ? item.MovieName : item.AlbumName,
-                        null,
-                        null,
-                        ct);
-
-                    if (dupCheck.IsDuplicate)
-                        summary.AlreadyInCatalogDuplicates++;
-
-                    if (existingDiscovered == null)
-                    {
-                        existingDiscovered = new DiscoveredSong
-                        {
-                            Id = Guid.NewGuid(),
-                            ProviderConfigId = config.Id,
-                            ExternalSourceId = item.ExternalSourceId,
-                            SourceName = item.SourceName,
-                            SourceUrl = item.SourceUrl,
-                            Title = item.Title,
-                            MovieName = item.MovieName,
-                            AlbumName = item.AlbumName,
-                            Singer = item.Singer,
-                            MusicDirector = item.MusicDirector,
-                            Lyricist = item.Lyricist,
-                            Language = item.Language,
-                            ReleaseYear = item.ReleaseYear,
-                            ReleaseDate = item.ReleaseDate,
-                            Genre = item.Genre,
-                            ArtworkUrl = item.ArtworkUrl,
-                            AuthorizedAudioSourceUrl = item.AuthorizedAudioSourceUrl,
-                            ProviderStreamingUrl = item.ProviderStreamingUrl,
-                            PlaybackType = string.IsNullOrWhiteSpace(item.PlaybackType) ? "R2Audio" : item.PlaybackType,
-                            ExternalVideoId = item.ExternalVideoId,
-                            IsEmbedPublishPermitted = item.IsEmbedPublishPermitted,
-                            AudioFormat = item.AudioFormat,
-                            EstimatedDuration = item.EstimatedDuration,
-                            IsDistributionAuthorized = item.IsDistributionAuthorized,
-                            IsDownloadPermitted = item.IsDownloadPermitted || (item.IsDistributionAuthorized && !string.IsNullOrWhiteSpace(item.AuthorizedAudioSourceUrl)),
-                            LicenseStatus = item.LicenseStatus,
-                            LicenseReference = item.LicenseReference,
-                            IsDuplicate = dupCheck.IsDuplicate,
-                            DuplicateSongId = dupCheck.ExistingSongId,
-                            DuplicateReason = dupCheck.Reason,
-                            DiscoveredByAdmin = adminIdentity,
-                            DiscoveredAt = DateTime.UtcNow,
-                            UpdatedAt = DateTime.UtcNow
-                        };
-
-                        _metadataEnrichment.OrganizeAndValidate(existingDiscovered);
-                        existingDiscovered.Status = DetermineInitialStatus(existingDiscovered);
-
-                        if (!string.IsNullOrEmpty(existingDiscovered.ValidationErrors))
-                            summary.ValidationFailed++;
-
-                        _context.DiscoveredSongs.Add(existingDiscovered);
-                        summary.NewlySaved++;
-
-                        _context.LicenseRecords.Add(new LicenseRecord
-                        {
-                            Id = Guid.NewGuid(),
-                            DiscoveredSongId = existingDiscovered.Id,
-                            ProviderName = existingDiscovered.SourceName,
-                            LicenseType = existingDiscovered.IsDownloadPermitted
-                                ? "LicensedDistribution"
-                                : existingDiscovered.IsEmbedPublishPermitted
-                                    ? "YouTubeOfficialEmbed"
-                                    : "MetadataAndStreamOnly",
-                            LicenseReference = existingDiscovered.LicenseReference,
-                            AuthorizedDownloadUrl = existingDiscovered.AuthorizedAudioSourceUrl,
-                            ProviderStreamingUrl = existingDiscovered.ProviderStreamingUrl,
-                            IsDownloadPermitted = existingDiscovered.IsDownloadPermitted,
-                            IsRedistributionPermitted = existingDiscovered.IsDistributionAuthorized && existingDiscovered.IsDownloadPermitted,
-                            VerifiedByAdmin = existingDiscovered.IsDistributionAuthorized ? adminIdentity : null,
-                            VerifiedAt = existingDiscovered.IsDistributionAuthorized ? DateTime.UtcNow : null,
-                            Notes = existingDiscovered.IsDownloadPermitted
-                                ? "Authorized download permitted by provider."
-                                : existingDiscovered.IsEmbedPublishPermitted
-                                    ? "Full playback via Official YouTube IFrame Player (no audio download)."
-                                    : "Download/redistribution not permitted; streaming/provider link stored."
-                        });
-
-                        _context.ImportHistoryLogs.Add(new ImportHistoryLog
-                        {
-                            Id = Guid.NewGuid(),
-                            DiscoveredSongId = existingDiscovered.Id,
-                            SongTitle = existingDiscovered.Title,
-                            Action = "Discovery",
-                            AdminIdentity = adminIdentity,
-                            SourceInfo = existingDiscovered.SourceName,
-                            RightsVerificationStatus = existingDiscovered.LicenseStatus,
-                            FinalStatus = existingDiscovered.Status.ToString(),
-                            Details = dupCheck.IsDuplicate
-                                ? $"Discovered with duplicate match: {dupCheck.Reason}"
-                                : "Discovered, metadata organized, and license evaluated."
-                        });
-                    }
-                    else
-                    {
-                        existingDiscovered.IsDuplicate = dupCheck.IsDuplicate;
-                        existingDiscovered.DuplicateSongId = dupCheck.ExistingSongId;
-                        existingDiscovered.DuplicateReason = dupCheck.Reason;
-                        if (string.IsNullOrWhiteSpace(existingDiscovered.ProviderStreamingUrl))
-                            existingDiscovered.ProviderStreamingUrl = item.ProviderStreamingUrl;
-                        _metadataEnrichment.OrganizeAndValidate(existingDiscovered);
-                        existingDiscovered.UpdatedAt = DateTime.UtcNow;
-                    }
-
-                    if ((existingDiscovered.IsDistributionAuthorized && existingDiscovered.IsDownloadPermitted) || existingDiscovered.IsEmbedPublishPermitted)
-                        summary.AuthorizedForImport++;
-                    else if (!string.IsNullOrWhiteSpace(existingDiscovered.ProviderStreamingUrl))
-                        summary.StreamOnlyCount++;
-                    else
-                        summary.PendingRightsVerification++;
-
-                    allDiscoveredForQuery.Add(existingDiscovered);
+                    var entity = await UpsertDiscoveredItemAsync(config, item, summary, adminIdentity, ct);
+                    allDiscoveredForQuery.Add(entity);
                 }
             }
 
@@ -366,6 +261,290 @@ namespace MusicPlatform.API.Services.Import
                 .ToList();
 
             return summary;
+        }
+
+        public async Task<AlbumDiscoveryResponse> DiscoverAlbumsAsync(DiscoveryQuery query, CancellationToken ct = default)
+        {
+            await EnsureDefaultProvidersSeededAsync(ct);
+
+            var rawQuery = DiscoveryQueryHelper.BuildEffectiveSearchTerm(new DiscoveryQuery
+            {
+                Query = query.Query,
+                Title = query.Title,
+                Artist = query.Artist,
+                Singer = query.Singer,
+                MovieName = query.MovieName,
+                Album = query.Album,
+                MusicDirector = query.MusicDirector,
+                Language = query.Language
+            }, string.Empty);
+
+            var (normalized, hints) = DiscoveryQueryHelper.NormalizeQuery(query.Query ?? rawQuery);
+            var effectiveQuery = string.IsNullOrWhiteSpace(normalized) ? rawQuery : normalized;
+
+            var response = new AlbumDiscoveryResponse
+            {
+                OriginalQuery = query.Query ?? rawQuery,
+                NormalizedQuery = effectiveQuery,
+                DetectedSourceHints = hints,
+                BrowserReferenceLinks = DiscoveryQueryHelper.BuildBrowserReferenceLinks(effectiveQuery, hints)
+            };
+
+            var cleanedQuery = new DiscoveryQuery
+            {
+                Query = effectiveQuery,
+                MovieName = query.MovieName,
+                Album = query.Album,
+                Artist = query.Artist,
+                Singer = query.Singer,
+                MusicDirector = query.MusicDirector,
+                ReleaseYear = query.ReleaseYear,
+                Language = query.Language,
+                Page = 1,
+                PageSize = 15,
+                Limit = 15
+            };
+
+            var configs = await _context.MusicProviderConfigs
+                .Where(p => p.IsEnabled && p.IsDiscoveryAllowed)
+                .ToListAsync(ct);
+
+            var albums = new List<AlbumDiscoveryItem>();
+
+            var itunesProvider = _providers.OfType<ITunesSearchDiscoveryProvider>().FirstOrDefault();
+            var itunesConfig = configs.FirstOrDefault(c => c.ProviderKey.Contains("itunes", StringComparison.OrdinalIgnoreCase));
+            if (itunesProvider != null && itunesConfig != null)
+            {
+                try
+                {
+                    var found = await itunesProvider.DiscoverAlbumsAsync(itunesConfig, cleanedQuery, ct);
+                    albums.AddRange(found);
+                    response.ProviderMessages.Add($"iTunes: found {found.Count} matching album(s).");
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Album search failed for iTunes");
+                    response.ProviderMessages.Add($"iTunes album search failed: {ex.Message}");
+                }
+            }
+
+            var mbProvider = _providers.OfType<MusicBrainzDiscoveryProvider>().FirstOrDefault();
+            var mbConfig = configs.FirstOrDefault(c => c.ProviderKey.Contains("musicbrainz", StringComparison.OrdinalIgnoreCase));
+            if (mbProvider != null && mbConfig != null)
+            {
+                try
+                {
+                    var found = await mbProvider.DiscoverAlbumsAsync(mbConfig, cleanedQuery, ct);
+                    albums.AddRange(found);
+                    response.ProviderMessages.Add($"MusicBrainz: found {found.Count} matching release(s).");
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Album search failed for MusicBrainz");
+                    response.ProviderMessages.Add($"MusicBrainz album search failed: {ex.Message}");
+                }
+            }
+
+            response.Albums = albums
+                .GroupBy(a => $"{a.SourceName}|{a.Title.Trim().ToLowerInvariant()}|{a.ReleaseYear}")
+                .Select(g => g.First())
+                .Take(24)
+                .ToList();
+
+            return response;
+        }
+
+        public async Task<DiscoveryExecutionSummary> LoadAlbumTracksAsync(
+            LoadAlbumTracksRequest request,
+            string adminIdentity,
+            CancellationToken ct = default)
+        {
+            await EnsureDefaultProvidersSeededAsync(ct);
+
+            var summary = new DiscoveryExecutionSummary { Page = 1, PageSize = 50 };
+            var items = new List<DiscoveredMetadataItem>();
+            MusicProviderConfig? sourceConfig = null;
+
+            if (request.AlbumKey.StartsWith("itunes:", StringComparison.OrdinalIgnoreCase))
+            {
+                var itunesProvider = _providers.OfType<ITunesSearchDiscoveryProvider>().FirstOrDefault();
+                sourceConfig = await _context.MusicProviderConfigs
+                    .FirstOrDefaultAsync(c => c.ProviderKey.Contains("itunes"), ct);
+                if (itunesProvider != null)
+                {
+                    items = await itunesProvider.GetAlbumTracksAsync(request.AlbumKey, request.Language ?? "Tamil", ct);
+                    summary.ProviderMessages.Add($"Loaded {items.Count} track(s) from iTunes album lookup.");
+                }
+            }
+            else if (request.AlbumKey.StartsWith("mb:", StringComparison.OrdinalIgnoreCase))
+            {
+                var mbProvider = _providers.OfType<MusicBrainzDiscoveryProvider>().FirstOrDefault();
+                sourceConfig = await _context.MusicProviderConfigs
+                    .FirstOrDefaultAsync(c => c.ProviderKey.Contains("musicbrainz"), ct);
+                if (mbProvider != null)
+                {
+                    items = await mbProvider.GetReleaseTracksAsync(request.AlbumKey, request.Language ?? "Tamil", ct);
+                    summary.ProviderMessages.Add($"Loaded {items.Count} track(s) from MusicBrainz release lookup.");
+                }
+            }
+
+            var dummyConfig = sourceConfig ?? new MusicProviderConfig
+            {
+                Id = Guid.Empty,
+                Name = items.FirstOrDefault()?.SourceName ?? "Album Discovery"
+            };
+
+            foreach (var item in items)
+            {
+                var entity = await UpsertDiscoveredItemAsync(
+                    sourceConfig != null ? dummyConfig : null,
+                    item,
+                    summary,
+                    adminIdentity,
+                    ct);
+                summary.Songs.Add(entity);
+            }
+
+            await _context.SaveChangesAsync(ct);
+            summary.TotalDiscovered = summary.Songs.Count;
+            summary.TotalPages = 1;
+            return summary;
+        }
+
+        private async Task<DiscoveredSong> UpsertDiscoveredItemAsync(
+            MusicProviderConfig? config,
+            DiscoveredMetadataItem item,
+            DiscoveryExecutionSummary summary,
+            string adminIdentity,
+            CancellationToken ct)
+        {
+            summary.TotalDiscovered++;
+
+            var existingDiscovered = await _context.DiscoveredSongs
+                .FirstOrDefaultAsync(d =>
+                    (item.ExternalSourceId != null && d.SourceName == item.SourceName && d.ExternalSourceId == item.ExternalSourceId) ||
+                    (d.Title == item.Title && d.MovieName == item.MovieName && d.Singer == item.Singer), ct);
+
+            var dupCheck = await _duplicateDetection.CheckCatalogDuplicateAsync(
+                item.Title,
+                !string.IsNullOrWhiteSpace(item.Singer) ? item.Singer : item.MusicDirector,
+                !string.IsNullOrWhiteSpace(item.MovieName) ? item.MovieName : item.AlbumName,
+                null,
+                item.EstimatedDuration,
+                null,
+                ct);
+
+            if (dupCheck.IsDuplicate)
+                summary.AlreadyInCatalogDuplicates++;
+
+            if (existingDiscovered == null)
+            {
+                existingDiscovered = new DiscoveredSong
+                {
+                    Id = Guid.NewGuid(),
+                    ProviderConfigId = config?.Id,
+                    ExternalSourceId = item.ExternalSourceId,
+                    SourceName = item.SourceName,
+                    SourceUrl = item.SourceUrl,
+                    Title = item.Title,
+                    MovieName = item.MovieName,
+                    AlbumName = item.AlbumName,
+                    Singer = item.Singer,
+                    MusicDirector = item.MusicDirector,
+                    Lyricist = item.Lyricist,
+                    Language = item.Language,
+                    ReleaseYear = item.ReleaseYear,
+                    ReleaseDate = item.ReleaseDate,
+                    Genre = item.Genre,
+                    ArtworkUrl = item.ArtworkUrl,
+                    AuthorizedAudioSourceUrl = item.AuthorizedAudioSourceUrl,
+                    ProviderStreamingUrl = item.ProviderStreamingUrl,
+                    PlaybackType = string.IsNullOrWhiteSpace(item.PlaybackType) ? "R2Audio" : item.PlaybackType,
+                    ExternalVideoId = item.ExternalVideoId,
+                    IsEmbedPublishPermitted = item.IsEmbedPublishPermitted,
+                    AudioFormat = item.AudioFormat,
+                    EstimatedDuration = item.EstimatedDuration,
+                    IsDistributionAuthorized = item.IsDistributionAuthorized,
+                    IsDownloadPermitted = item.IsDownloadPermitted || (item.IsDistributionAuthorized && !string.IsNullOrWhiteSpace(item.AuthorizedAudioSourceUrl)),
+                    LicenseStatus = item.LicenseStatus,
+                    LicenseReference = item.LicenseReference,
+                    IsDuplicate = dupCheck.IsDuplicate,
+                    DuplicateSongId = dupCheck.ExistingSongId,
+                    DuplicateReason = dupCheck.Reason,
+                    DiscoveredByAdmin = adminIdentity,
+                    DiscoveredAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow
+                };
+
+                _metadataEnrichment.OrganizeAndValidate(existingDiscovered);
+                existingDiscovered.Status = DetermineInitialStatus(existingDiscovered);
+
+                if (!string.IsNullOrEmpty(existingDiscovered.ValidationErrors))
+                    summary.ValidationFailed++;
+
+                _context.DiscoveredSongs.Add(existingDiscovered);
+                summary.NewlySaved++;
+
+                _context.LicenseRecords.Add(new LicenseRecord
+                {
+                    Id = Guid.NewGuid(),
+                    DiscoveredSongId = existingDiscovered.Id,
+                    ProviderName = existingDiscovered.SourceName,
+                    LicenseType = existingDiscovered.IsDownloadPermitted
+                        ? "LicensedDistribution"
+                        : existingDiscovered.IsEmbedPublishPermitted
+                            ? (existingDiscovered.PlaybackType == "ExternalStream" ? "OfficialExternalStream" : "YouTubeOfficialEmbed")
+                            : "MetadataAndStreamOnly",
+                    LicenseReference = existingDiscovered.LicenseReference,
+                    AuthorizedDownloadUrl = existingDiscovered.AuthorizedAudioSourceUrl,
+                    ProviderStreamingUrl = existingDiscovered.ProviderStreamingUrl,
+                    IsDownloadPermitted = existingDiscovered.IsDownloadPermitted,
+                    IsRedistributionPermitted = existingDiscovered.IsDistributionAuthorized && existingDiscovered.IsDownloadPermitted,
+                    VerifiedByAdmin = existingDiscovered.IsDistributionAuthorized ? adminIdentity : null,
+                    VerifiedAt = existingDiscovered.IsDistributionAuthorized ? DateTime.UtcNow : null,
+                    Notes = existingDiscovered.IsDownloadPermitted
+                        ? "Authorized download permitted by provider."
+                        : existingDiscovered.IsEmbedPublishPermitted
+                            ? "Full playback via official provider stream or embed (no audio download)."
+                            : "Download/redistribution not permitted; streaming/provider link stored."
+                });
+
+                _context.ImportHistoryLogs.Add(new ImportHistoryLog
+                {
+                    Id = Guid.NewGuid(),
+                    DiscoveredSongId = existingDiscovered.Id,
+                    SongTitle = existingDiscovered.Title,
+                    Action = "Discovery",
+                    AdminIdentity = adminIdentity,
+                    SourceInfo = existingDiscovered.SourceName,
+                    RightsVerificationStatus = existingDiscovered.LicenseStatus,
+                    FinalStatus = existingDiscovered.Status.ToString(),
+                    Details = dupCheck.IsDuplicate
+                        ? $"Discovered with duplicate match: {dupCheck.Reason}"
+                        : "Discovered, metadata organized, and license evaluated."
+                });
+            }
+            else
+            {
+                existingDiscovered.IsDuplicate = dupCheck.IsDuplicate;
+                existingDiscovered.DuplicateSongId = dupCheck.ExistingSongId;
+                existingDiscovered.DuplicateReason = dupCheck.Reason;
+                if (string.IsNullOrWhiteSpace(existingDiscovered.ProviderStreamingUrl))
+                    existingDiscovered.ProviderStreamingUrl = item.ProviderStreamingUrl;
+                if (string.IsNullOrWhiteSpace(existingDiscovered.ArtworkUrl))
+                    existingDiscovered.ArtworkUrl = item.ArtworkUrl;
+                _metadataEnrichment.OrganizeAndValidate(existingDiscovered);
+                existingDiscovered.UpdatedAt = DateTime.UtcNow;
+            }
+
+            if ((existingDiscovered.IsDistributionAuthorized && existingDiscovered.IsDownloadPermitted) || existingDiscovered.IsEmbedPublishPermitted)
+                summary.AuthorizedForImport++;
+            else if (!string.IsNullOrWhiteSpace(existingDiscovered.ProviderStreamingUrl))
+                summary.StreamOnlyCount++;
+            else
+                summary.PendingRightsVerification++;
+
+            return existingDiscovered;
         }
 
         public async Task<DiscoveredSong> RegisterAuthorizedSongAsync(
@@ -453,7 +632,8 @@ namespace MusicPlatform.API.Services.Import
             if (!string.IsNullOrEmpty(song.ValidationErrors))
                 return ImportSongStatus.Discovered;
 
-            if (song.IsEmbedPublishPermitted && !string.IsNullOrWhiteSpace(song.ExternalVideoId))
+            if (song.IsEmbedPublishPermitted &&
+                (!string.IsNullOrWhiteSpace(song.ExternalVideoId) || !string.IsNullOrWhiteSpace(song.ProviderStreamingUrl)))
                 return ImportSongStatus.AudioAvailable;
 
             if (!song.IsDistributionAuthorized || !song.IsDownloadPermitted || string.IsNullOrWhiteSpace(song.AuthorizedAudioSourceUrl))

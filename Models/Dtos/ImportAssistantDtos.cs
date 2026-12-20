@@ -176,4 +176,68 @@ namespace MusicPlatform.API.Models.Dtos
         public int FailedCount { get; set; }
         public List<string> FailureReasons { get; set; } = new();
     }
+
+    public class AlbumDiscoveryItem
+    {
+        public string AlbumKey { get; set; } = string.Empty;
+        public string ProviderKey { get; set; } = string.Empty;
+        public string SourceName { get; set; } = string.Empty;
+        public string? SourceUrl { get; set; }
+        public string Title { get; set; } = string.Empty;
+        public string Artist { get; set; } = string.Empty;
+        public int? ReleaseYear { get; set; }
+        public int TrackCount { get; set; }
+        public string? Genre { get; set; }
+        public string? ArtworkUrl { get; set; }
+        public string Language { get; set; } = "Tamil";
+        public bool CanLoadTracksDirectly { get; set; } = true;
+        public bool IsDownloadPermitted { get; set; }
+        public string LicenseStatus { get; set; } = "MetadataAndStreamOnly";
+    }
+
+    public class BrowserReferenceLink
+    {
+        public string Label { get; set; } = string.Empty;
+        public string Url { get; set; } = string.Empty;
+        public string SourceType { get; set; } = string.Empty;
+        public string PermissionNote { get; set; } = string.Empty;
+    }
+
+    public class AlbumDiscoveryResponse
+    {
+        public string OriginalQuery { get; set; } = string.Empty;
+        public string NormalizedQuery { get; set; } = string.Empty;
+        public List<string> DetectedSourceHints { get; set; } = new();
+        public List<AlbumDiscoveryItem> Albums { get; set; } = new();
+        public List<BrowserReferenceLink> BrowserReferenceLinks { get; set; } = new();
+        public List<string> ProviderMessages { get; set; } = new();
+    }
+
+    public class LoadAlbumTracksRequest
+    {
+        public string AlbumKey { get; set; } = string.Empty;
+        public string? AlbumTitle { get; set; }
+        public string? Artist { get; set; }
+        public string? Language { get; set; } = "Tamil";
+    }
+
+    public class BrowserInspectUrlRequest
+    {
+        public string Url { get; set; } = string.Empty;
+        public string? DefaultAlbum { get; set; }
+        public string? DefaultArtist { get; set; }
+        public string? DefaultLicenseReference { get; set; }
+        public bool AuthorizedForDownload { get; set; } = false;
+    }
+
+    public class BrowserInspectUrlResponse
+    {
+        public bool Success { get; set; }
+        public string SourceUrl { get; set; } = string.Empty;
+        public string Message { get; set; } = string.Empty;
+        public string? PageTitle { get; set; }
+        public string? ArtworkUrl { get; set; }
+        public bool SiteBlockedOrRestricted { get; set; }
+        public List<DiscoveredSong> DiscoveredSongs { get; set; } = new();
+    }
 }

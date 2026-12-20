@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -413,44 +414,73 @@ namespace MusicPlatform.API.Services.Import
         private readonly IServiceScopeFactory _scopeFactory;
         private readonly IMemoryCache _cache;
         private readonly ILogger<AudioImportWorker> _logger;
+        private readonly int _maxConcurrentImports;
+        private readonly ConcurrentDictionary<Guid, byte> _inFlightItems = new();
+        private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _jobAggregateLocks = new();
+        private readonly SemaphoreSlim _catalogEntityLock = new(1, 1);
 
         public AudioImportWorker(
             IImportQueueService queueService,
             IServiceScopeFactory scopeFactory,
             IMemoryCache cache,
-            ILogger<AudioImportWorker> logger)
+            ILogger<AudioImportWorker> logger,
+            IConfiguration? configuration = null)
         {
             _queueService = queueService;
             _scopeFactory = scopeFactory;
             _cache = cache;
             _logger = logger;
+
+            var configured = configuration?.GetValue<int?>("MusicImport:MaxConcurrentImports");
+            if (!configured.HasValue && int.TryParse(Environment.GetEnvironmentVariable("MAX_CONCURRENT_IMPORTS"), out var envVal))
+                configured = envVal;
+
+            _maxConcurrentImports = Math.Clamp(configured ?? 3, 1, 8);
         }
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
-            _logger.LogInformation("AudioImportWorker background pipeline started.");
+            _logger.LogInformation("AudioImportWorker background pipeline started (MaxConcurrentImports={Concurrency}).", _maxConcurrentImports);
             await RecoverPendingItemsAsync(stoppingToken);
+
+            using var concurrencyGate = new SemaphoreSlim(_maxConcurrentImports, _maxConcurrentImports);
+            var runningTasks = new ConcurrentDictionary<Guid, Task>();
 
             await foreach (var req in _queueService.Reader.ReadAllAsync(stoppingToken))
             {
-                using var cts = _queueService.RegisterItemCancellation(req.ItemId, stoppingToken);
-                try
+                if (!_inFlightItems.TryAdd(req.ItemId, 0))
+                    continue;
+
+                await concurrencyGate.WaitAsync(stoppingToken);
+
+                var itemTask = Task.Run(async () =>
                 {
-                    await ProcessItemAsync(req, cts.Token);
-                }
-                catch (OperationCanceledException)
-                {
-                    _logger.LogWarning("Import item {ItemId} was cancelled.", req.ItemId);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Unhandled exception while processing import item {ItemId}", req.ItemId);
-                }
-                finally
-                {
-                    _queueService.UnregisterItemCancellation(req.ItemId);
-                }
+                    using var cts = _queueService.RegisterItemCancellation(req.ItemId, stoppingToken);
+                    try
+                    {
+                        await ProcessItemAsync(req, cts.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        _logger.LogWarning("Import item {ItemId} was cancelled.", req.ItemId);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Unhandled exception while processing import item {ItemId}", req.ItemId);
+                    }
+                    finally
+                    {
+                        _queueService.UnregisterItemCancellation(req.ItemId);
+                        _inFlightItems.TryRemove(req.ItemId, out _);
+                        runningTasks.TryRemove(req.ItemId, out _);
+                        concurrencyGate.Release();
+                    }
+                }, CancellationToken.None);
+
+                runningTasks[req.ItemId] = itemTask;
             }
+
+            await Task.WhenAll(runningTasks.Values);
         }
 
         private async Task RecoverPendingItemsAsync(CancellationToken stoppingToken)
@@ -495,23 +525,23 @@ namespace MusicPlatform.API.Services.Import
 
             var item = await db.ImportJobItems
                 .Include(i => i.ImportJob)
-                .ThenInclude(j => j!.Items)
                 .Include(i => i.DiscoveredSong)
                 .ThenInclude(d => d!.ProviderConfig)
                 .FirstOrDefaultAsync(i => i.Id == req.ItemId, ct);
 
             if (item == null || item.DiscoveredSong == null || item.ImportJob == null) return;
 
-            var job = item.ImportJob;
+            var jobId = item.ImportJobId;
+            var cancellationRequested = item.ImportJob.CancellationRequested;
+            var adminId = item.ImportJob.TriggeredByAdmin ?? item.DiscoveredSong.ApprovedByAdmin ?? "system";
             var songRecord = item.DiscoveredSong;
-            var adminId = job.TriggeredByAdmin ?? songRecord.ApprovedByAdmin ?? "system";
 
-            if (item.CancellationRequested || job.CancellationRequested || item.Status == ImportJobStatus.Cancelled)
+            if (item.CancellationRequested || cancellationRequested || item.Status == ImportJobStatus.Cancelled)
             {
                 item.Status = ImportJobStatus.Cancelled;
                 item.CompletedAt = DateTime.UtcNow;
-                ImportQueueService.RecalculateBatchAggregate(job);
                 await db.SaveChangesAsync(ct);
+                await RecalculateAndSaveJobAggregateAsync(jobId, CancellationToken.None);
                 return;
             }
 
@@ -523,15 +553,14 @@ namespace MusicPlatform.API.Services.Import
                 item.StageStatus = stage;
                 songRecord.Status = stage;
                 songRecord.UpdatedAt = DateTime.UtcNow;
-                ImportQueueService.RecalculateBatchAggregate(job);
                 await db.SaveChangesAsync(ct);
+                await RecalculateAndSaveJobAggregateAsync(jobId, ct);
             }
 
             try
             {
                 item.Status = ImportJobStatus.Processing;
                 item.StartedAt ??= DateTime.UtcNow;
-                job.StartedAt ??= DateTime.UtcNow;
                 item.AttemptCount++;
 
                 // Stage 1: Source & License Validation
@@ -664,6 +693,7 @@ namespace MusicPlatform.API.Services.Import
                         artistDisplay,
                         albumDisplay,
                         checksum,
+                        songRecord.EstimatedDuration,
                         songRecord.UpdateExistingRequested ? songRecord.DuplicateSongId : null,
                         ct);
 
@@ -692,152 +722,161 @@ namespace MusicPlatform.API.Services.Import
                 // Stage 6: Database Save (Imported -> Pending Approval or Published)
                 await UpdateProgressAsync(94, "Saving metadata and entity relationships", ImportSongStatus.Imported);
 
-                var artistEntity = await GetOrCreateArtistAsync(db, artistDisplay, ct);
-                var movieEntity = !string.IsNullOrWhiteSpace(songRecord.MovieName)
-                    ? await GetOrCreateMovieAsync(db, songRecord.MovieName, songRecord.ReleaseYear, songRecord.Language, ct)
-                    : null;
-                var albumEntity = !string.IsNullOrWhiteSpace(albumDisplay)
-                    ? await GetOrCreateAlbumAsync(db, albumDisplay, songRecord.ReleaseYear, storedArtworkKey, movieEntity?.Id, ct)
-                    : null;
-                var genreEntity = !string.IsNullOrWhiteSpace(songRecord.Genre)
-                    ? await GetOrCreateGenreAsync(db, songRecord.Genre, ct)
-                    : null;
-
                 Song catalogSong;
                 string historyAction;
+                ImportSongStatus finalSongStatus;
 
-                if (songRecord.UpdateExistingRequested && songRecord.DuplicateSongId.HasValue)
+                await _catalogEntityLock.WaitAsync(ct);
+                try
                 {
-                    catalogSong = await db.Songs.FindAsync(new object[] { songRecord.DuplicateSongId.Value }, ct)
-                        ?? new Song { Id = Guid.NewGuid(), CreatedAt = DateTime.UtcNow };
+                    var artistEntity = await GetOrCreateArtistAsync(db, artistDisplay, ct);
+                    var movieEntity = !string.IsNullOrWhiteSpace(songRecord.MovieName)
+                        ? await GetOrCreateMovieAsync(db, songRecord.MovieName, songRecord.ReleaseYear, songRecord.Language, ct)
+                        : null;
+                    var albumEntity = !string.IsNullOrWhiteSpace(albumDisplay)
+                        ? await GetOrCreateAlbumAsync(db, albumDisplay, songRecord.ReleaseYear, storedArtworkKey, movieEntity?.Id, ct)
+                        : null;
+                    var genreEntity = !string.IsNullOrWhiteSpace(songRecord.Genre)
+                        ? await GetOrCreateGenreAsync(db, songRecord.Genre, ct)
+                        : null;
 
-                    bool isNew = db.Entry(catalogSong).State == EntityState.Detached;
-                    if (!isNew && !string.IsNullOrWhiteSpace(catalogSong.FileKey))
+                    if (songRecord.UpdateExistingRequested && songRecord.DuplicateSongId.HasValue)
                     {
-                        try { await storageService.DeleteFileAsync(catalogSong.FileKey); } catch { }
-                    }
+                        catalogSong = await db.Songs.FindAsync(new object[] { songRecord.DuplicateSongId.Value }, ct)
+                            ?? new Song { Id = Guid.NewGuid(), CreatedAt = DateTime.UtcNow };
 
-                    catalogSong.Title = songRecord.Title;
-                    catalogSong.Artist = artistDisplay;
-                    catalogSong.Album = albumDisplay;
-                    catalogSong.FileKey = uploadedFileKey;
-                    catalogSong.ContentType = normalizedContentType;
-                    catalogSong.Duration = songRecord.EstimatedDuration ?? catalogSong.Duration;
-                    catalogSong.FileSize = audioFileSize;
-                    if (!string.IsNullOrWhiteSpace(storedArtworkKey))
-                        catalogSong.ArtworkUri = storedArtworkKey;
-                    catalogSong.Singer = songRecord.Singer;
-                    catalogSong.MusicDirector = songRecord.MusicDirector;
-                    catalogSong.Lyricist = songRecord.Lyricist;
-                    catalogSong.MovieName = songRecord.MovieName;
-                    catalogSong.ReleaseYear = songRecord.ReleaseYear;
-                    catalogSong.Genre = songRecord.Genre;
-                    catalogSong.ChecksumSha256 = checksum;
-                    catalogSong.SourceName = songRecord.SourceName;
-                    catalogSong.LicenseStatus = isYouTubeEmbed
-                        ? "YouTubeOfficialEmbed"
-                        : isExternalStream
-                            ? (songRecord.LicenseStatus ?? "ExternalOfficialStream")
-                            : "Authorized";
-                    catalogSong.PlaybackType = isYouTubeEmbed
-                        ? "YouTubeEmbed"
-                        : isExternalStream
-                            ? "ExternalStream"
-                            : "R2Audio";
-                    catalogSong.ExternalVideoId = isYouTubeEmbed ? songRecord.ExternalVideoId : null;
-                    catalogSong.IsPublished = req.AutoPublish || catalogSong.IsPublished;
-                    catalogSong.ArtistId = artistEntity.Id;
-                    catalogSong.AlbumId = albumEntity?.Id;
-                    catalogSong.MovieId = movieEntity?.Id;
-                    catalogSong.GenreId = genreEntity?.Id;
+                        bool isNew = db.Entry(catalogSong).State == EntityState.Detached;
+                        if (!isNew && !string.IsNullOrWhiteSpace(catalogSong.FileKey))
+                        {
+                            try { await storageService.DeleteFileAsync(catalogSong.FileKey); } catch { }
+                        }
 
-                    if (isNew) db.Songs.Add(catalogSong);
-                    historyAction = "UpdatedExisting";
-                }
-                else
-                {
-                    catalogSong = new Song
-                    {
-                        Id = Guid.NewGuid(),
-                        Title = songRecord.Title,
-                        Artist = artistDisplay,
-                        Album = albumDisplay,
-                        FileKey = uploadedFileKey,
-                        ContentType = normalizedContentType,
-                        Duration = songRecord.EstimatedDuration ?? 0,
-                        FileSize = audioFileSize,
-                        ArtworkUri = storedArtworkKey,
-                        Singer = songRecord.Singer,
-                        MusicDirector = songRecord.MusicDirector,
-                        Lyricist = songRecord.Lyricist,
-                        MovieName = songRecord.MovieName,
-                        ReleaseYear = songRecord.ReleaseYear,
-                        Genre = songRecord.Genre,
-                        ChecksumSha256 = checksum,
-                        SourceName = songRecord.SourceName,
-                        LicenseStatus = isYouTubeEmbed
+                        catalogSong.Title = songRecord.Title;
+                        catalogSong.Artist = artistDisplay;
+                        catalogSong.Album = albumDisplay;
+                        catalogSong.FileKey = uploadedFileKey;
+                        catalogSong.ContentType = normalizedContentType;
+                        catalogSong.Duration = songRecord.EstimatedDuration ?? catalogSong.Duration;
+                        catalogSong.FileSize = audioFileSize;
+                        if (!string.IsNullOrWhiteSpace(storedArtworkKey))
+                            catalogSong.ArtworkUri = storedArtworkKey;
+                        catalogSong.Singer = songRecord.Singer;
+                        catalogSong.MusicDirector = songRecord.MusicDirector;
+                        catalogSong.Lyricist = songRecord.Lyricist;
+                        catalogSong.MovieName = songRecord.MovieName;
+                        catalogSong.ReleaseYear = songRecord.ReleaseYear;
+                        catalogSong.Genre = songRecord.Genre;
+                        catalogSong.ChecksumSha256 = checksum;
+                        catalogSong.SourceName = songRecord.SourceName;
+                        catalogSong.LicenseStatus = isYouTubeEmbed
                             ? "YouTubeOfficialEmbed"
                             : isExternalStream
                                 ? (songRecord.LicenseStatus ?? "ExternalOfficialStream")
-                                : "Authorized",
-                        PlaybackType = isYouTubeEmbed
+                                : "Authorized";
+                        catalogSong.PlaybackType = isYouTubeEmbed
                             ? "YouTubeEmbed"
                             : isExternalStream
                                 ? "ExternalStream"
-                                : "R2Audio",
-                        ExternalVideoId = isYouTubeEmbed ? songRecord.ExternalVideoId : null,
-                        IsPublished = req.AutoPublish,
-                        ArtistId = artistEntity.Id,
-                        AlbumId = albumEntity?.Id,
-                        MovieId = movieEntity?.Id,
-                        GenreId = genreEntity?.Id,
-                        CreatedAt = DateTime.UtcNow
-                    };
-                    db.Songs.Add(catalogSong);
-                    historyAction = req.AutoPublish ? "Published" : "ImportedPendingApproval";
+                                : "R2Audio";
+                        catalogSong.ExternalVideoId = isYouTubeEmbed ? songRecord.ExternalVideoId : null;
+                        catalogSong.IsPublished = req.AutoPublish || catalogSong.IsPublished;
+                        catalogSong.ArtistId = artistEntity.Id;
+                        catalogSong.AlbumId = albumEntity?.Id;
+                        catalogSong.MovieId = movieEntity?.Id;
+                        catalogSong.GenreId = genreEntity?.Id;
+
+                        if (isNew) db.Songs.Add(catalogSong);
+                        historyAction = "UpdatedExisting";
+                    }
+                    else
+                    {
+                        catalogSong = new Song
+                        {
+                            Id = Guid.NewGuid(),
+                            Title = songRecord.Title,
+                            Artist = artistDisplay,
+                            Album = albumDisplay,
+                            FileKey = uploadedFileKey,
+                            ContentType = normalizedContentType,
+                            Duration = songRecord.EstimatedDuration ?? 0,
+                            FileSize = audioFileSize,
+                            ArtworkUri = storedArtworkKey,
+                            Singer = songRecord.Singer,
+                            MusicDirector = songRecord.MusicDirector,
+                            Lyricist = songRecord.Lyricist,
+                            MovieName = songRecord.MovieName,
+                            ReleaseYear = songRecord.ReleaseYear,
+                            Genre = songRecord.Genre,
+                            ChecksumSha256 = checksum,
+                            SourceName = songRecord.SourceName,
+                            LicenseStatus = isYouTubeEmbed
+                                ? "YouTubeOfficialEmbed"
+                                : isExternalStream
+                                    ? (songRecord.LicenseStatus ?? "ExternalOfficialStream")
+                                    : "Authorized",
+                            PlaybackType = isYouTubeEmbed
+                                ? "YouTubeEmbed"
+                                : isExternalStream
+                                    ? "ExternalStream"
+                                    : "R2Audio",
+                            ExternalVideoId = isYouTubeEmbed ? songRecord.ExternalVideoId : null,
+                            IsPublished = req.AutoPublish,
+                            ArtistId = artistEntity.Id,
+                            AlbumId = albumEntity?.Id,
+                            MovieId = movieEntity?.Id,
+                            GenreId = genreEntity?.Id,
+                            CreatedAt = DateTime.UtcNow
+                        };
+                        db.Songs.Add(catalogSong);
+                        historyAction = req.AutoPublish ? "Published" : "ImportedPendingApproval";
+                    }
+
+                    // Link LicenseRecord to created Song
+                    var licenseRec = await db.LicenseRecords.FirstOrDefaultAsync(l => l.DiscoveredSongId == songRecord.Id, ct);
+                    if (licenseRec != null)
+                    {
+                        licenseRec.SongId = catalogSong.Id;
+                    }
+
+                    finalSongStatus = catalogSong.IsPublished ? ImportSongStatus.Published : ImportSongStatus.PendingApproval;
+                    songRecord.PublishedSongId = catalogSong.Id;
+                    songRecord.Status = finalSongStatus;
+                    songRecord.UpdatedAt = DateTime.UtcNow;
+
+                    item.ResultSongId = catalogSong.Id;
+                    item.Status = ImportJobStatus.Completed;
+                    item.StageStatus = finalSongStatus;
+                    item.ProgressPercent = 100;
+                    item.CurrentStep = catalogSong.IsPublished ? "Published to catalog" : "Imported - Pending Admin Approval";
+                    item.CompletedAt = DateTime.UtcNow;
+
+                    db.ImportHistoryLogs.Add(new ImportHistoryLog
+                    {
+                        Id = Guid.NewGuid(),
+                        DiscoveredSongId = songRecord.Id,
+                        ImportJobId = jobId,
+                        SongId = catalogSong.Id,
+                        SongTitle = catalogSong.Title,
+                        Action = historyAction,
+                        AdminIdentity = adminId,
+                        SourceInfo = songRecord.SourceName,
+                        RightsVerificationStatus = songRecord.LicenseStatus ?? string.Empty,
+                        FinalStatus = finalSongStatus.ToString(),
+                        Details = isYouTubeEmbed
+                            ? $"Linked YouTube Official IFrame Embed (videoId={songRecord.ExternalVideoId})."
+                            : isExternalStream
+                                ? $"Linked Official External Stream ({uploadedFileKey})."
+                                : $"Uploaded to R2 ({uploadedFileKey}), format={detectedFormat}, size={audioFileSize} bytes."
+                    });
+
+                    await db.SaveChangesAsync(ct);
+                }
+                finally
+                {
+                    _catalogEntityLock.Release();
                 }
 
-                // Link LicenseRecord to created Song
-                var licenseRec = await db.LicenseRecords.FirstOrDefaultAsync(l => l.DiscoveredSongId == songRecord.Id, ct);
-                if (licenseRec != null)
-                {
-                    licenseRec.SongId = catalogSong.Id;
-                }
-
-                var finalSongStatus = catalogSong.IsPublished ? ImportSongStatus.Published : ImportSongStatus.PendingApproval;
-                songRecord.PublishedSongId = catalogSong.Id;
-                songRecord.Status = finalSongStatus;
-                songRecord.UpdatedAt = DateTime.UtcNow;
-
-                item.ResultSongId = catalogSong.Id;
-                item.Status = ImportJobStatus.Completed;
-                item.StageStatus = finalSongStatus;
-                item.ProgressPercent = 100;
-                item.CurrentStep = catalogSong.IsPublished ? "Published to catalog" : "Imported - Pending Admin Approval";
-                item.CompletedAt = DateTime.UtcNow;
-
-                ImportQueueService.RecalculateBatchAggregate(job);
-
-                db.ImportHistoryLogs.Add(new ImportHistoryLog
-                {
-                    Id = Guid.NewGuid(),
-                    DiscoveredSongId = songRecord.Id,
-                    ImportJobId = job.Id,
-                    SongId = catalogSong.Id,
-                    SongTitle = catalogSong.Title,
-                    Action = historyAction,
-                    AdminIdentity = adminId,
-                    SourceInfo = songRecord.SourceName,
-                    RightsVerificationStatus = songRecord.LicenseStatus ?? string.Empty,
-                    FinalStatus = finalSongStatus.ToString(),
-                    Details = isYouTubeEmbed
-                        ? $"Linked YouTube Official IFrame Embed (videoId={songRecord.ExternalVideoId})."
-                        : isExternalStream
-                            ? $"Linked Official External Stream ({uploadedFileKey})."
-                            : $"Uploaded to R2 ({uploadedFileKey}), format={detectedFormat}, size={audioFileSize} bytes."
-                });
-
-                await db.SaveChangesAsync(ct);
+                await RecalculateAndSaveJobAggregateAsync(jobId, CancellationToken.None);
 
                 _cache.Remove("songs_list_all");
                 _cache.Remove($"song_metadata_{catalogSong.Id}");
@@ -847,8 +886,8 @@ namespace MusicPlatform.API.Services.Import
                 item.Status = ImportJobStatus.Cancelled;
                 item.CurrentStep = "Cancelled";
                 item.CompletedAt = DateTime.UtcNow;
-                ImportQueueService.RecalculateBatchAggregate(job);
                 await db.SaveChangesAsync(CancellationToken.None);
+                await RecalculateAndSaveJobAggregateAsync(jobId, CancellationToken.None);
             }
             catch (Exception ex)
             {
@@ -862,23 +901,45 @@ namespace MusicPlatform.API.Services.Import
                 songRecord.Status = ImportSongStatus.Failed;
                 songRecord.UpdatedAt = DateTime.UtcNow;
 
-                ImportQueueService.RecalculateBatchAggregate(job);
-
                 db.ImportHistoryLogs.Add(new ImportHistoryLog
                 {
                     Id = Guid.NewGuid(),
                     DiscoveredSongId = songRecord.Id,
-                    ImportJobId = job.Id,
+                    ImportJobId = jobId,
                     SongTitle = songRecord.Title,
                     Action = "Failed",
                     AdminIdentity = adminId,
                     SourceInfo = songRecord.SourceName,
-                    RightsVerificationStatus = songRecord.LicenseStatus,
+                    RightsVerificationStatus = songRecord.LicenseStatus ?? string.Empty,
                     FinalStatus = "Failed",
                     ErrorDetails = ex.Message
                 });
 
                 await db.SaveChangesAsync(CancellationToken.None);
+                await RecalculateAndSaveJobAggregateAsync(jobId, CancellationToken.None);
+            }
+        }
+
+        private async Task RecalculateAndSaveJobAggregateAsync(Guid jobId, CancellationToken ct)
+        {
+            var gate = _jobAggregateLocks.GetOrAdd(jobId, _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync(ct);
+            try
+            {
+                using var scope = _scopeFactory.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<MusicDbContext>();
+                var job = await db.ImportJobs
+                    .Include(j => j.Items)
+                    .FirstOrDefaultAsync(j => j.Id == jobId, ct);
+
+                if (job == null) return;
+                job.StartedAt ??= DateTime.UtcNow;
+                ImportQueueService.RecalculateBatchAggregate(job);
+                await db.SaveChangesAsync(ct);
+            }
+            finally
+            {
+                gate.Release();
             }
         }
 

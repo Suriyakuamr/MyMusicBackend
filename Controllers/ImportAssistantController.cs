@@ -12,6 +12,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -94,6 +95,264 @@ namespace MusicPlatform.API.Controllers
         {
             var result = await _discoveryService.DiscoverAndStoreAsync(query ?? new DiscoveryQuery(), GetAdminIdentity(), ct);
             return Ok(result);
+        }
+
+        [HttpPost("discover-albums")]
+        public async Task<IActionResult> DiscoverAlbums([FromBody] DiscoveryQuery? query, CancellationToken ct)
+        {
+            var result = await _discoveryService.DiscoverAlbumsAsync(query ?? new DiscoveryQuery(), ct);
+            return Ok(result);
+        }
+
+        [HttpPost("albums/load-tracks")]
+        public async Task<IActionResult> LoadAlbumTracks([FromBody] LoadAlbumTracksRequest request, CancellationToken ct)
+        {
+            if (request == null || string.IsNullOrWhiteSpace(request.AlbumKey))
+                return BadRequest(new { message = "AlbumKey is required to load album tracks." });
+
+            var summary = await _discoveryService.LoadAlbumTracksAsync(request, GetAdminIdentity(), ct);
+            return Ok(summary);
+        }
+
+        [HttpPost("browser-assist/inspect-url")]
+        public async Task<IActionResult> BrowserAssistInspectUrl([FromBody] BrowserInspectUrlRequest request, CancellationToken ct)
+        {
+            if (request == null || string.IsNullOrWhiteSpace(request.Url))
+                return BadRequest(new { message = "Please provide a valid http/https page or permitted audio URL." });
+
+            if (!Uri.TryCreate(request.Url.Trim(), UriKind.Absolute, out var targetUri) ||
+                (targetUri.Scheme != Uri.UriSchemeHttp && targetUri.Scheme != Uri.UriSchemeHttps))
+            {
+                return BadRequest(new { message = "Only http:// and https:// URLs are supported." });
+            }
+
+            var admin = GetAdminIdentity();
+            var client = _httpClientFactory.CreateClient("DiscoveryClient");
+
+            // Check robots.txt compliance first (never bypass restrictions)
+            try
+            {
+                var robotsUri = new Uri($"{targetUri.Scheme}://{targetUri.Authority}/robots.txt");
+                using var robotsResp = await client.GetAsync(robotsUri, ct);
+                if (robotsResp.IsSuccessStatusCode)
+                {
+                    var robotsTxt = await robotsResp.Content.ReadAsStringAsync(ct);
+                    if (IsPathDisallowedByRobots(robotsTxt, targetUri.AbsolutePath))
+                    {
+                        return Ok(new BrowserInspectUrlResponse
+                        {
+                            Success = false,
+                            SourceUrl = targetUri.ToString(),
+                            SiteBlockedOrRestricted = true,
+                            Message = "This site's robots.txt restricts automated reading. Open the page in your browser and select any authorized audio files directly below."
+                        });
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore robots.txt timeout cleanly; proceed to standard request
+            }
+
+            try
+            {
+                using var reqMsg = new HttpRequestMessage(HttpMethod.Get, targetUri);
+                using var resp = await client.SendAsync(reqMsg, HttpCompletionOption.ResponseHeadersRead, ct);
+
+                if (resp.StatusCode == HttpStatusCode.Forbidden ||
+                    resp.StatusCode == HttpStatusCode.Unauthorized ||
+                    resp.StatusCode == HttpStatusCode.ServiceUnavailable ||
+                    resp.StatusCode == (HttpStatusCode)429)
+                {
+                    return Ok(new BrowserInspectUrlResponse
+                    {
+                        Success = false,
+                        SourceUrl = targetUri.ToString(),
+                        SiteBlockedOrRestricted = true,
+                        Message = $"Source returned HTTP {(int)resp.StatusCode} (access restricted/rate-limited). Restrictions are never bypassed; open the page in your browser and attach authorized audio files manually."
+                    });
+                }
+
+                if (!resp.IsSuccessStatusCode)
+                {
+                    return Ok(new BrowserInspectUrlResponse
+                    {
+                        Success = false,
+                        SourceUrl = targetUri.ToString(),
+                        Message = $"Source returned HTTP {(int)resp.StatusCode}."
+                    });
+                }
+
+                var mediaType = resp.Content.Headers.ContentType?.MediaType ?? string.Empty;
+                var looksLikeAudio = mediaType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase) ||
+                                     targetUri.AbsolutePath.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase) ||
+                                     targetUri.AbsolutePath.EndsWith(".flac", StringComparison.OrdinalIgnoreCase) ||
+                                     targetUri.AbsolutePath.EndsWith(".wav", StringComparison.OrdinalIgnoreCase);
+
+                if (looksLikeAudio)
+                {
+                    if (!request.AuthorizedForDownload || string.IsNullOrWhiteSpace(request.DefaultLicenseReference))
+                    {
+                        return Ok(new BrowserInspectUrlResponse
+                        {
+                            Success = false,
+                            SourceUrl = targetUri.ToString(),
+                            Message = "Direct audio URL detected. Check 'I confirm distribution/download rights' and provide a License Reference to stage this URL for import."
+                        });
+                    }
+
+                    var rawName = Path.GetFileNameWithoutExtension(Uri.UnescapeDataString(targetUri.AbsolutePath));
+                    var songTitle = !string.IsNullOrWhiteSpace(rawName) ? rawName.Replace("_", " ").Replace("-", " ").Trim() : "Imported Audio Track";
+                    var singer = !string.IsNullOrWhiteSpace(request.DefaultArtist) ? request.DefaultArtist.Trim() : "Unknown Artist";
+                    var album = !string.IsNullOrWhiteSpace(request.DefaultAlbum) ? request.DefaultAlbum.Trim() : songTitle;
+
+                    var dup = await _duplicateDetection.CheckCatalogDuplicateAsync(songTitle, singer, album, null, null, ct);
+                    var staged = new DiscoveredSong
+                    {
+                        Id = Guid.NewGuid(),
+                        SourceName = $"Permitted Audio URL ({targetUri.Host})",
+                        SourceUrl = targetUri.ToString(),
+                        Title = songTitle,
+                        MovieName = album,
+                        AlbumName = album,
+                        Singer = singer,
+                        MusicDirector = singer,
+                        Language = "Tamil",
+                        ReleaseYear = DateTime.UtcNow.Year,
+                        AuthorizedAudioSourceUrl = targetUri.ToString(),
+                        IsDistributionAuthorized = true,
+                        IsDownloadPermitted = true,
+                        LicenseStatus = "Authorized",
+                        LicenseReference = request.DefaultLicenseReference.Trim(),
+                        IsDuplicate = dup.IsDuplicate,
+                        DuplicateSongId = dup.ExistingSongId,
+                        DuplicateReason = dup.Reason,
+                        Status = ImportSongStatus.AudioAvailable,
+                        DiscoveredByAdmin = admin,
+                        ApprovedByAdmin = admin,
+                        ApprovedAt = DateTime.UtcNow,
+                        DiscoveredAt = DateTime.UtcNow,
+                        UpdatedAt = DateTime.UtcNow
+                    };
+                    _metadataEnrichment.OrganizeAndValidate(staged);
+                    _context.DiscoveredSongs.Add(staged);
+                    await _context.SaveChangesAsync(ct);
+
+                    return Ok(new BrowserInspectUrlResponse
+                    {
+                        Success = true,
+                        SourceUrl = targetUri.ToString(),
+                        PageTitle = songTitle,
+                        Message = $"Staged permitted audio URL '{songTitle}' and verified license.",
+                        DiscoveredSongs = new List<DiscoveredSong> { staged }
+                    });
+                }
+
+                var html = await resp.Content.ReadAsStringAsync(ct);
+                if (html.Contains("cf-browser-verification", StringComparison.OrdinalIgnoreCase) ||
+                    html.Contains("Just a moment...", StringComparison.OrdinalIgnoreCase) ||
+                    html.Contains("g-recaptcha", StringComparison.OrdinalIgnoreCase) ||
+                    html.Contains("hcaptcha", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Ok(new BrowserInspectUrlResponse
+                    {
+                        Success = false,
+                        SourceUrl = targetUri.ToString(),
+                        SiteBlockedOrRestricted = true,
+                        Message = "Source presented a bot/CAPTCHA verification gate. Restrictions are respected; open the page in your browser and supply authorized files locally."
+                    });
+                }
+
+                var pageTitle = ExtractHtmlMeta(html, @"<meta[^>]+property=[""']og:title[""'][^>]+content=[""']([^""']+)[""']")
+                                ?? ExtractHtmlMeta(html, @"<title[^>]*>([^<]+)</title>")
+                                ?? targetUri.Host;
+                var artworkUrl = ExtractHtmlMeta(html, @"<meta[^>]+property=[""']og:image[""'][^>]+content=[""']([^""']+)[""']");
+                if (!string.IsNullOrWhiteSpace(artworkUrl) && Uri.TryCreate(targetUri, artworkUrl, out var absArt))
+                    artworkUrl = absArt.ToString();
+
+                var extractedTracks = ExtractJsonLdTracks(html, targetUri, pageTitle, artworkUrl, request);
+                if (extractedTracks.Count == 0)
+                {
+                    var cleanPageTitle = WebUtility.HtmlDecode(pageTitle).Trim();
+                    extractedTracks.Add(new DiscoveredMetadataItem
+                    {
+                        ExternalSourceId = targetUri.ToString(),
+                        SourceName = $"Browser Page Reference ({targetUri.Host})",
+                        SourceUrl = targetUri.ToString(),
+                        Title = cleanPageTitle,
+                        MovieName = request.DefaultAlbum ?? cleanPageTitle,
+                        AlbumName = request.DefaultAlbum ?? cleanPageTitle,
+                        Singer = request.DefaultArtist ?? string.Empty,
+                        MusicDirector = request.DefaultArtist ?? string.Empty,
+                        ArtworkUrl = artworkUrl,
+                        ProviderStreamingUrl = targetUri.ToString(),
+                        IsDistributionAuthorized = false,
+                        IsDownloadPermitted = false,
+                        LicenseStatus = "MetadataAndStreamOnly",
+                        LicenseReference = "Extracted public page metadata; attach authorized audio file or URL to import."
+                    });
+                }
+
+                var createdList = new List<DiscoveredSong>();
+                foreach (var item in extractedTracks.Take(25))
+                {
+                    var dup = await _duplicateDetection.CheckCatalogDuplicateAsync(
+                        item.Title, item.Singer, item.AlbumName, null, item.EstimatedDuration, null, ct);
+
+                    var entity = new DiscoveredSong
+                    {
+                        Id = Guid.NewGuid(),
+                        ExternalSourceId = item.ExternalSourceId,
+                        SourceName = item.SourceName,
+                        SourceUrl = item.SourceUrl,
+                        Title = item.Title,
+                        MovieName = item.MovieName,
+                        AlbumName = item.AlbumName,
+                        Singer = item.Singer,
+                        MusicDirector = item.MusicDirector,
+                        Language = "Tamil",
+                        ReleaseYear = item.ReleaseYear,
+                        ArtworkUrl = item.ArtworkUrl,
+                        ProviderStreamingUrl = item.ProviderStreamingUrl,
+                        EstimatedDuration = item.EstimatedDuration,
+                        IsDistributionAuthorized = false,
+                        IsDownloadPermitted = false,
+                        LicenseStatus = "MetadataAndStreamOnly",
+                        LicenseReference = item.LicenseReference,
+                        IsDuplicate = dup.IsDuplicate,
+                        DuplicateSongId = dup.ExistingSongId,
+                        DuplicateReason = dup.Reason,
+                        Status = ImportSongStatus.MetadataRetrieved,
+                        DiscoveredByAdmin = admin,
+                        DiscoveredAt = DateTime.UtcNow,
+                        UpdatedAt = DateTime.UtcNow
+                    };
+                    _metadataEnrichment.OrganizeAndValidate(entity);
+                    _context.DiscoveredSongs.Add(entity);
+                    createdList.Add(entity);
+                }
+
+                await _context.SaveChangesAsync(ct);
+
+                return Ok(new BrowserInspectUrlResponse
+                {
+                    Success = true,
+                    SourceUrl = targetUri.ToString(),
+                    PageTitle = WebUtility.HtmlDecode(pageTitle).Trim(),
+                    ArtworkUrl = artworkUrl,
+                    Message = $"Extracted {createdList.Count} metadata item(s) from {targetUri.Host}. Attach authorized audio files or review metadata before importing.",
+                    DiscoveredSongs = createdList
+                });
+            }
+            catch (Exception ex)
+            {
+                return Ok(new BrowserInspectUrlResponse
+                {
+                    Success = false,
+                    SourceUrl = targetUri.ToString(),
+                    Message = $"Could not inspect page metadata cleanly ({ex.Message}). Use 'Open in Browser' and attach authorized files below."
+                });
+            }
         }
 
         [HttpGet("discovered")]
@@ -407,7 +666,7 @@ namespace MusicPlatform.API.Controllers
             return Ok(created);
         }
 
-        // Admin-Supplied Multi-File Bulk Upload -> Stages files & creates Bulk Import Job
+        // Admin-Supplied Multi-File Bulk Upload -> Stages files, reads ID3 tags, matches tracks & creates Bulk Import Job
         [HttpPost("upload-batch")]
         [DisableRequestSizeLimit]
         public async Task<IActionResult> UploadAuthorizedBatch(
@@ -419,6 +678,7 @@ namespace MusicPlatform.API.Controllers
             [FromForm] string? language,
             [FromForm] int? releaseYear,
             [FromForm] bool autoPublish = false,
+            [FromForm] string? trackMetadataJson = null,
             CancellationToken ct = default)
         {
             if (files == null || files.Count == 0)
@@ -427,15 +687,32 @@ namespace MusicPlatform.API.Controllers
             if (string.IsNullOrWhiteSpace(licenseReference))
                 return BadRequest("A valid distribution license reference is required.");
 
+            List<BatchTrackMetadataItem>? suppliedMetadata = null;
+            if (!string.IsNullOrWhiteSpace(trackMetadataJson))
+            {
+                try
+                {
+                    suppliedMetadata = JsonSerializer.Deserialize<List<BatchTrackMetadataItem>>(
+                        trackMetadataJson,
+                        new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                }
+                catch
+                {
+                    suppliedMetadata = null;
+                }
+            }
+
             var admin = GetAdminIdentity();
             var stagingRoot = _localStaging.GetStagingRootPath();
             Directory.CreateDirectory(stagingRoot);
 
             var stagedIds = new List<Guid>();
             var rejectedFiles = new List<string>();
+            bool updateDuplicatesRequested = false;
 
-            foreach (var file in files)
+            for (int idx = 0; idx < files.Count; idx++)
             {
+                var file = files[idx];
                 if (file.Length == 0)
                 {
                     rejectedFiles.Add($"{file.FileName}: Empty file.");
@@ -453,6 +730,9 @@ namespace MusicPlatform.API.Controllers
                     continue;
                 }
 
+                var extractedTags = AudioTagInspector.ExtractTags(checkStream);
+                var checksum = await AudioValidationHelper.ComputeSha256Async(checkStream, ct);
+
                 var safeName = $"{Guid.NewGuid():N}_{Path.GetFileName(file.FileName)}";
                 var fullPath = Path.Combine(stagingRoot, safeName);
                 checkStream.Position = 0;
@@ -461,34 +741,93 @@ namespace MusicPlatform.API.Controllers
                     await checkStream.CopyToAsync(fs, ct);
                 }
 
+                var rowMeta = suppliedMetadata != null && idx < suppliedMetadata.Count ? suppliedMetadata[idx] : null;
+                if (rowMeta?.ApproveUpdateExisting == true) updateDuplicatesRequested = true;
+
                 var baseTitle = Path.GetFileNameWithoutExtension(file.FileName).Trim();
-                var inferredSinger = !string.IsNullOrWhiteSpace(artist) ? artist.Trim() : "Unknown Artist";
-                if (baseTitle.Contains(" - ") && string.IsNullOrWhiteSpace(artist))
+                // Clean common track-number prefixes like "01 - Song Name"
+                baseTitle = Regex.Replace(baseTitle, @"^\d{1,3}[\s\.\-_]+", "").Trim();
+                var parsedArtist = !string.IsNullOrWhiteSpace(artist) ? artist.Trim() : string.Empty;
+                if (baseTitle.Contains(" - ") && string.IsNullOrWhiteSpace(rowMeta?.Title) && string.IsNullOrWhiteSpace(extractedTags.Title))
                 {
                     var parts = baseTitle.Split(" - ", 2, StringSplitOptions.TrimEntries);
-                    inferredSinger = parts[0];
+                    if (string.IsNullOrWhiteSpace(parsedArtist) && string.IsNullOrWhiteSpace(extractedTags.Artist))
+                        parsedArtist = parts[0];
                     baseTitle = parts[1];
                 }
 
+                var effectiveTitle = FirstNonEmpty(rowMeta?.Title, extractedTags.Title, baseTitle) ?? baseTitle;
+                var effectiveSinger = FirstNonEmpty(rowMeta?.Singer, extractedTags.Artist, parsedArtist, "Unknown Artist")!;
+                var effectiveComposer = FirstNonEmpty(rowMeta?.MusicDirector, extractedTags.Composer, parsedArtist, effectiveSinger)!;
+                var effectiveMovie = FirstNonEmpty(rowMeta?.MovieName, movieName, album, extractedTags.Album, string.Empty)!;
+                var effectiveAlbum = FirstNonEmpty(rowMeta?.AlbumName, album, movieName, extractedTags.Album, effectiveMovie)!;
+                var effectiveYear = rowMeta?.ReleaseYear ?? releaseYear ?? extractedTags.ReleaseYear ?? DateTime.UtcNow.Year;
+                var effectiveGenre = FirstNonEmpty(rowMeta?.Genre, extractedTags.Genre);
+                var effectiveDuration = rowMeta?.Duration;
+
                 var dup = await _duplicateDetection.CheckCatalogDuplicateAsync(
-                    baseTitle,
-                    inferredSinger,
-                    movieName ?? album ?? baseTitle,
-                    null,
+                    effectiveTitle,
+                    effectiveSinger,
+                    !string.IsNullOrWhiteSpace(effectiveMovie) ? effectiveMovie : effectiveAlbum,
+                    checksum,
+                    effectiveDuration,
                     null,
                     ct);
+
+                // If matched against an existing DiscoveredSong from an album search, update it directly
+                DiscoveredSong? matchedDiscovered = null;
+                if (rowMeta?.DiscoveredSongId.HasValue == true)
+                {
+                    matchedDiscovered = await _context.DiscoveredSongs.FindAsync(new object[] { rowMeta.DiscoveredSongId.Value }, ct);
+                }
+
+                if (matchedDiscovered != null)
+                {
+                    matchedDiscovered.Title = effectiveTitle;
+                    matchedDiscovered.Singer = effectiveSinger;
+                    matchedDiscovered.MusicDirector = effectiveComposer;
+                    if (!string.IsNullOrWhiteSpace(effectiveMovie)) matchedDiscovered.MovieName = effectiveMovie;
+                    if (!string.IsNullOrWhiteSpace(effectiveAlbum)) matchedDiscovered.AlbumName = effectiveAlbum;
+                    matchedDiscovered.ReleaseYear = effectiveYear;
+                    if (!string.IsNullOrWhiteSpace(effectiveGenre)) matchedDiscovered.Genre = effectiveGenre;
+                    if (!string.IsNullOrWhiteSpace(rowMeta?.ArtworkUrl)) matchedDiscovered.ArtworkUrl = rowMeta!.ArtworkUrl;
+                    if (effectiveDuration.HasValue) matchedDiscovered.EstimatedDuration = effectiveDuration;
+
+                    matchedDiscovered.AuthorizedAudioSourceUrl = $"local://{safeName}";
+                    matchedDiscovered.AudioFormat = validation.DetectedFormat;
+                    matchedDiscovered.FileChecksumSha256 = checksum;
+                    matchedDiscovered.IsDistributionAuthorized = true;
+                    matchedDiscovered.IsDownloadPermitted = true;
+                    matchedDiscovered.LicenseStatus = "Authorized";
+                    matchedDiscovered.LicenseReference = licenseReference.Trim();
+                    matchedDiscovered.IsDuplicate = dup.IsDuplicate;
+                    matchedDiscovered.DuplicateSongId = dup.ExistingSongId;
+                    matchedDiscovered.DuplicateReason = dup.Reason;
+                    matchedDiscovered.UpdateExistingRequested = rowMeta?.ApproveUpdateExisting ?? false;
+                    matchedDiscovered.Status = ImportSongStatus.AudioAvailable;
+                    matchedDiscovered.ApprovedByAdmin = admin;
+                    matchedDiscovered.ApprovedAt = DateTime.UtcNow;
+                    matchedDiscovered.UpdatedAt = DateTime.UtcNow;
+                    _metadataEnrichment.OrganizeAndValidate(matchedDiscovered);
+                    stagedIds.Add(matchedDiscovered.Id);
+                    continue;
+                }
 
                 var entity = new DiscoveredSong
                 {
                     Id = Guid.NewGuid(),
                     SourceName = "Admin Supplied Upload",
-                    Title = baseTitle,
-                    Singer = inferredSinger,
-                    MusicDirector = !string.IsNullOrWhiteSpace(artist) ? artist.Trim() : inferredSinger,
-                    MovieName = movieName?.Trim() ?? album?.Trim() ?? string.Empty,
-                    AlbumName = album?.Trim() ?? movieName?.Trim() ?? string.Empty,
+                    Title = effectiveTitle,
+                    Singer = effectiveSinger,
+                    MusicDirector = effectiveComposer,
+                    MovieName = effectiveMovie,
+                    AlbumName = effectiveAlbum,
                     Language = string.IsNullOrWhiteSpace(language) ? "Tamil" : language.Trim(),
-                    ReleaseYear = releaseYear ?? DateTime.UtcNow.Year,
+                    ReleaseYear = effectiveYear,
+                    Genre = effectiveGenre,
+                    ArtworkUrl = rowMeta?.ArtworkUrl,
+                    EstimatedDuration = effectiveDuration,
+                    FileChecksumSha256 = checksum,
                     AuthorizedAudioSourceUrl = $"local://{safeName}",
                     AudioFormat = validation.DetectedFormat,
                     IsDistributionAuthorized = true,
@@ -498,6 +837,7 @@ namespace MusicPlatform.API.Controllers
                     IsDuplicate = dup.IsDuplicate,
                     DuplicateSongId = dup.ExistingSongId,
                     DuplicateReason = dup.Reason,
+                    UpdateExistingRequested = rowMeta?.ApproveUpdateExisting ?? false,
                     Status = ImportSongStatus.AudioAvailable,
                     DiscoveredByAdmin = admin,
                     DiscoveredAt = DateTime.UtcNow,
@@ -531,10 +871,12 @@ namespace MusicPlatform.API.Controllers
 
             var batchResult = await _queueService.EnqueueBulkImportAsync(
                 stagedIds,
-                $"Admin Bulk Upload ({stagedIds.Count} files)",
+                !string.IsNullOrWhiteSpace(album ?? movieName)
+                    ? $"Album Import: {(album ?? movieName)!.Trim()} ({stagedIds.Count} tracks)"
+                    : $"Admin Bulk Upload ({stagedIds.Count} files)",
                 admin,
                 autoPublish,
-                false,
+                updateDuplicatesRequested,
                 ct);
 
             return Accepted(new
@@ -687,6 +1029,9 @@ namespace MusicPlatform.API.Controllers
             if (!validation.IsValid)
                 return BadRequest(new { message = validation.ErrorMessage ?? "Invalid audio file." });
 
+            var extractedTags = AudioTagInspector.ExtractTags(checkStream);
+            var checksum = await AudioValidationHelper.ComputeSha256Async(checkStream, ct);
+
             var stagingRoot = _localStaging.GetStagingRootPath();
             Directory.CreateDirectory(stagingRoot);
 
@@ -699,8 +1044,16 @@ namespace MusicPlatform.API.Controllers
             }
 
             var admin = GetAdminIdentity();
+            if (string.IsNullOrWhiteSpace(song.Genre) && !string.IsNullOrWhiteSpace(extractedTags.Genre))
+                song.Genre = extractedTags.Genre;
+            if (!song.ReleaseYear.HasValue && extractedTags.ReleaseYear.HasValue)
+                song.ReleaseYear = extractedTags.ReleaseYear;
+            if (string.IsNullOrWhiteSpace(song.MusicDirector) && !string.IsNullOrWhiteSpace(extractedTags.Composer))
+                song.MusicDirector = extractedTags.Composer;
+
             song.AuthorizedAudioSourceUrl = $"local://{safeName}";
             song.AudioFormat = validation.DetectedFormat;
+            song.FileChecksumSha256 = checksum;
             song.IsDistributionAuthorized = true;
             song.IsDownloadPermitted = true;
             song.LicenseStatus = "Authorized";
@@ -710,6 +1063,7 @@ namespace MusicPlatform.API.Controllers
             song.ApprovedByAdmin = admin;
             song.ApprovedAt = DateTime.UtcNow;
             song.UpdatedAt = DateTime.UtcNow;
+            _metadataEnrichment.OrganizeAndValidate(song);
 
             var lic = await _context.LicenseRecords.FirstOrDefaultAsync(l => l.DiscoveredSongId == song.Id, ct);
             if (lic == null)
@@ -1082,6 +1436,150 @@ namespace MusicPlatform.API.Controllers
                 .ToListAsync();
 
             return Ok(records);
+        }
+
+        private static string? FirstNonEmpty(params string?[] candidates)
+        {
+            foreach (var c in candidates)
+            {
+                if (!string.IsNullOrWhiteSpace(c))
+                    return c.Trim();
+            }
+            return null;
+        }
+
+        private static bool IsPathDisallowedByRobots(string robotsTxt, string path)
+        {
+            bool inGlobalAgent = false;
+            foreach (var rawLine in robotsTxt.Split('\n'))
+            {
+                var line = rawLine.Split('#')[0].Trim();
+                if (string.IsNullOrEmpty(line)) continue;
+                if (line.StartsWith("User-agent:", StringComparison.OrdinalIgnoreCase))
+                {
+                    inGlobalAgent = line.Substring("User-agent:".Length).Trim() == "*";
+                }
+                else if (inGlobalAgent && line.StartsWith("Disallow:", StringComparison.OrdinalIgnoreCase))
+                {
+                    var disallowed = line.Substring("Disallow:".Length).Trim();
+                    if (disallowed == "/" || (!string.IsNullOrEmpty(disallowed) && path.StartsWith(disallowed, StringComparison.OrdinalIgnoreCase)))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private static string? ExtractHtmlMeta(string html, string pattern)
+        {
+            var m = Regex.Match(html, pattern, RegexOptions.IgnoreCase);
+            return m.Success ? WebUtility.HtmlDecode(m.Groups[1].Value).Trim() : null;
+        }
+
+        private static List<DiscoveredMetadataItem> ExtractJsonLdTracks(
+            string html,
+            Uri sourceUri,
+            string fallbackTitle,
+            string? fallbackArtwork,
+            BrowserInspectUrlRequest req)
+        {
+            var items = new List<DiscoveredMetadataItem>();
+            var scriptMatches = Regex.Matches(
+                html,
+                @"<script[^>]+type=[""']application/ld\+json[""'][^>]*>([\s\S]*?)</script>",
+                RegexOptions.IgnoreCase);
+
+            foreach (Match sm in scriptMatches)
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(sm.Groups[1].Value.Trim());
+                    CollectJsonLdElement(doc.RootElement, sourceUri, fallbackTitle, fallbackArtwork, req, items);
+                }
+                catch
+                {
+                    // Skip malformed JSON-LD blocks cleanly
+                }
+            }
+
+            return items;
+        }
+
+        private static void CollectJsonLdElement(
+            JsonElement el,
+            Uri sourceUri,
+            string albumTitleFallback,
+            string? artworkFallback,
+            BrowserInspectUrlRequest req,
+            List<DiscoveredMetadataItem> items)
+        {
+            if (el.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var child in el.EnumerateArray())
+                    CollectJsonLdElement(child, sourceUri, albumTitleFallback, artworkFallback, req, items);
+                return;
+            }
+
+            if (el.ValueKind != JsonValueKind.Object) return;
+
+            var typeStr = el.TryGetProperty("@type", out var tEl) ? tEl.ToString() : string.Empty;
+            var name = el.TryGetProperty("name", out var nEl) ? nEl.GetString() : null;
+            var currentAlbum = string.Equals(typeStr, "MusicAlbum", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(name)
+                ? name.Trim()
+                : req.DefaultAlbum ?? albumTitleFallback;
+
+            if (string.Equals(typeStr, "MusicRecording", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(name))
+            {
+                var artist = req.DefaultArtist ?? string.Empty;
+                if (el.TryGetProperty("byArtist", out var baEl))
+                {
+                    if (baEl.ValueKind == JsonValueKind.Object && baEl.TryGetProperty("name", out var bn))
+                        artist = bn.GetString() ?? artist;
+                    else if (baEl.ValueKind == JsonValueKind.String)
+                        artist = baEl.GetString() ?? artist;
+                }
+
+                items.Add(new DiscoveredMetadataItem
+                {
+                    ExternalSourceId = $"{sourceUri}|{name.Trim()}",
+                    SourceName = $"Browser Page Reference ({sourceUri.Host})",
+                    SourceUrl = sourceUri.ToString(),
+                    Title = WebUtility.HtmlDecode(name).Trim(),
+                    MovieName = currentAlbum,
+                    AlbumName = currentAlbum,
+                    Singer = artist,
+                    MusicDirector = artist,
+                    ArtworkUrl = artworkFallback,
+                    ProviderStreamingUrl = sourceUri.ToString(),
+                    IsDistributionAuthorized = false,
+                    IsDownloadPermitted = false,
+                    LicenseStatus = "MetadataAndStreamOnly",
+                    LicenseReference = "Extracted JSON-LD metadata from permitted page; attach licensed audio to import."
+                });
+            }
+
+            if (el.TryGetProperty("track", out var tracksEl))
+                CollectJsonLdElement(tracksEl, sourceUri, currentAlbum, artworkFallback, req, items);
+
+            if (el.TryGetProperty("itemListElement", out var ileEl))
+                CollectJsonLdElement(ileEl, sourceUri, currentAlbum, artworkFallback, req, items);
+
+            if (el.TryGetProperty("item", out var itemEl))
+                CollectJsonLdElement(itemEl, sourceUri, currentAlbum, artworkFallback, req, items);
+        }
+
+        private class BatchTrackMetadataItem
+        {
+            public Guid? DiscoveredSongId { get; set; }
+            public string? Title { get; set; }
+            public string? Singer { get; set; }
+            public string? MusicDirector { get; set; }
+            public string? MovieName { get; set; }
+            public string? AlbumName { get; set; }
+            public int? ReleaseYear { get; set; }
+            public string? Genre { get; set; }
+            public string? ArtworkUrl { get; set; }
+            public double? Duration { get; set; }
+            public bool ApproveUpdateExisting { get; set; }
         }
     }
 }

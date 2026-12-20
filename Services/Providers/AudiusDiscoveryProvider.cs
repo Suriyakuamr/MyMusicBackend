@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using MusicPlatform.API.Models;
 using MusicPlatform.API.Models.Dtos;
+using MusicPlatform.API.Services.Import;
 using System;
 using System.Collections.Generic;
 using System.Net.Http;
@@ -50,19 +51,7 @@ namespace MusicPlatform.API.Services.Providers
 
             try
             {
-                var termParts = new List<string>();
-                if (!string.IsNullOrWhiteSpace(query.Title)) termParts.Add(query.Title.Trim());
-                if (!string.IsNullOrWhiteSpace(query.Artist)) termParts.Add(query.Artist.Trim());
-                if (!string.IsNullOrWhiteSpace(query.Singer)) termParts.Add(query.Singer.Trim());
-                if (!string.IsNullOrWhiteSpace(query.MovieName)) termParts.Add(query.MovieName.Trim());
-                if (!string.IsNullOrWhiteSpace(query.Album)) termParts.Add(query.Album.Trim());
-                if (!string.IsNullOrWhiteSpace(query.Query)) termParts.Add(query.Query.Trim());
-                if (termParts.Count == 0)
-                {
-                    termParts.Add(!string.IsNullOrWhiteSpace(query.Language) ? query.Language.Trim() : "tamil");
-                }
-
-                var searchText = string.Join(" ", termParts).Trim();
+                var searchText = DiscoveryQueryHelper.BuildEffectiveSearchTerm(query, "tamil");
                 var limit = Math.Clamp(query.PageSize > 0 ? query.PageSize : query.Limit, 1, 25);
                 var baseUrl = string.IsNullOrWhiteSpace(config.BaseUrl) ? "https://api.audius.co" : config.BaseUrl.TrimEnd('/');
                 var url = $"{baseUrl}/v1/tracks/search?query={Uri.EscapeDataString(searchText)}&app_name=MelodyStream&limit={limit}";

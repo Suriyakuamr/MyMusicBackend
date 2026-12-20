@@ -209,6 +209,23 @@ namespace MusicPlatform.API.Services.Import
             if (lower.Contains("latest") || lower.Contains("new"))
                 plan.LatestOnly = true;
 
+            var albumExplicitMatch = Regex.Match(
+                message,
+                @"(?:search|find|load|open|get)?\s*(?:all\s+songs\s+from\s+|songs?\s+from\s+)?([A-Za-z0-9\s\.\-\':]+?)\s+album\b",
+                RegexOptions.IgnoreCase);
+            if (albumExplicitMatch.Success)
+            {
+                var cleanedAlbum = DiscoveryQueryHelper.NormalizeQuery(albumExplicitMatch.Groups[1].Value).CleanQuery.Trim('.', '?', '!');
+                if (!string.IsNullOrWhiteSpace(cleanedAlbum) &&
+                    !cleanedAlbum.Equals("this", StringComparison.OrdinalIgnoreCase) &&
+                    !cleanedAlbum.Equals("the", StringComparison.OrdinalIgnoreCase))
+                {
+                    plan.MovieName = cleanedAlbum;
+                    plan.Query = cleanedAlbum;
+                    plan.IsAlbumSearch = true;
+                }
+            }
+
             var movieMatch = Regex.Match(message, @"(?:from\s+(?:the\s+)?movie\s+|movie\s+)([A-Za-z0-9\s\-\':]+?)(?:\s+and\s+|\s+in\s+\d{4}|$)", RegexOptions.IgnoreCase);
             if (movieMatch.Success)
             {
@@ -262,6 +279,14 @@ namespace MusicPlatform.API.Services.Import
             {
                 plan.Action = "show_progress";
             }
+            else if (lower.Contains("available for import") || lower.Contains("eligible for import") || lower.Contains("ready to import"))
+            {
+                plan.Action = "show_available_for_import";
+            }
+            else if (lower.Contains("already exist") || lower.Contains("already in") || lower.Contains("duplicate"))
+            {
+                plan.Action = "show_existing_in_platform";
+            }
             else if (lower.Contains("not already") || lower.Contains("not in") || lower.Contains("missing from") || lower.Contains("new to database"))
             {
                 plan.Action = "show_not_in_db";
@@ -279,6 +304,21 @@ namespace MusicPlatform.API.Services.Import
             else
             {
                 plan.Action = "discover";
+                if (string.IsNullOrWhiteSpace(plan.Query) && string.IsNullOrWhiteSpace(plan.MovieName) && string.IsNullOrWhiteSpace(plan.Singer))
+                {
+                    var stripped = Regex.Replace(
+                        message,
+                        @"^(please\s+)?(search|find|discover|look\s+up|get)(\s+for)?\s*",
+                        "",
+                        RegexOptions.IgnoreCase).Trim('.', '?', '!', ' ');
+                    var (cleanQ, _) = DiscoveryQueryHelper.NormalizeQuery(stripped);
+                    if (!string.IsNullOrWhiteSpace(cleanQ) &&
+                        !cleanQ.Contains("all songs", StringComparison.OrdinalIgnoreCase) &&
+                        !cleanQ.Contains("this album", StringComparison.OrdinalIgnoreCase))
+                    {
+                        plan.Query = cleanQ;
+                    }
+                }
             }
 
             return plan;
@@ -701,6 +741,50 @@ namespace MusicPlatform.API.Services.Import
                     };
                 }
 
+                case "show_available_for_import":
+                {
+                    var eligible = await _context.DiscoveredSongs
+                        .Where(d => ((d.IsDistributionAuthorized && d.IsDownloadPermitted) || d.IsEmbedPublishPermitted) &&
+                                    d.Status != ImportSongStatus.Published &&
+                                    d.Status != ImportSongStatus.Rejected)
+                        .OrderByDescending(d => d.UpdatedAt)
+                        .Take(50)
+                        .ToListAsync(ct);
+
+                    summary.AuthorizedCount = eligible.Count;
+                    return new AdminChatResponse
+                    {
+                        SessionId = sessionId,
+                        Intent = plan.Action,
+                        Summary = summary,
+                        DiscoveredSongs = eligible,
+                        Reply = eligible.Count == 0
+                            ? "No songs currently have verified download or official streaming playback ready for import. Discover tracks, paste a YouTube URL, or attach authorized audio files."
+                            : $"Found {eligible.Count} song(s) ready for one-click/bulk import (Audius streams, YouTube official embeds, or download-authorized audio). Check the boxes in Discovery and click Import Selected."
+                    };
+                }
+
+                case "show_existing_in_platform":
+                {
+                    var duplicates = await _context.DiscoveredSongs
+                        .Where(d => d.IsDuplicate || d.Status == ImportSongStatus.Published)
+                        .OrderByDescending(d => d.UpdatedAt)
+                        .Take(50)
+                        .ToListAsync(ct);
+
+                    var totalCatalog = await _context.Songs.CountAsync(ct);
+                    summary.AlreadyExistCount = duplicates.Count;
+
+                    return new AdminChatResponse
+                    {
+                        SessionId = sessionId,
+                        Intent = plan.Action,
+                        Summary = summary,
+                        DiscoveredSongs = duplicates,
+                        Reply = $"Your platform currently has {totalCatalog} song(s), with {duplicates.Count} discovered item(s) matched as already existing or published. Review duplicate warnings in Discovery before deciding to skip or update."
+                    };
+                }
+
                 case "import_authorized":
                 {
                     var eligible = await _context.DiscoveredSongs
@@ -756,6 +840,11 @@ namespace MusicPlatform.API.Services.Import
                     };
 
                     var discovery = await _discoveryService.DiscoverAndStoreAsync(discoveryQuery, adminIdentity, ct);
+                    AlbumDiscoveryResponse? albumSearch = null;
+                    if (plan.IsAlbumSearch || !string.IsNullOrWhiteSpace(plan.MovieName) || !string.IsNullOrWhiteSpace(plan.Query))
+                    {
+                        albumSearch = await _discoveryService.DiscoverAlbumsAsync(discoveryQuery, ct);
+                    }
 
                     summary.DiscoveredCount = discovery.TotalDiscovered;
                     summary.AlreadyExistCount = discovery.AlreadyInCatalogDuplicates;
@@ -777,13 +866,17 @@ namespace MusicPlatform.API.Services.Import
                     }
 
                     var sb = new StringBuilder();
-                    sb.AppendLine($"Discovered {discovery.TotalDiscovered} song(s):");
+                    if (albumSearch != null && albumSearch.Albums.Count > 0)
+                    {
+                        sb.AppendLine($"Found {albumSearch.Albums.Count} matching album(s) for '{albumSearch.NormalizedQuery}' (see Album Discovery cards to load full tracklists or open source pages).");
+                    }
+                    sb.AppendLine($"Discovered {discovery.TotalDiscovered} track(s):");
                     sb.AppendLine($"- Already in database: {discovery.AlreadyInCatalogDuplicates}");
-                    sb.AppendLine($"- Authorized for download/import: {discovery.AuthorizedForImport}");
-                    sb.AppendLine($"- Official stream-link only: {discovery.StreamOnlyCount}");
+                    sb.AppendLine($"- Authorized / direct playable: {discovery.AuthorizedForImport}");
+                    sb.AppendLine($"- Official stream/metadata only: {discovery.StreamOnlyCount}");
                     sb.AppendLine($"- Pending rights validation: {discovery.PendingRightsVerification}");
                     if (summary.QueuedCount > 0)
-                        sb.AppendLine($"- Queued {summary.QueuedCount} open-licensed song(s) for download, R2 upload, and publishing.");
+                        sb.AppendLine($"- Queued {summary.QueuedCount} song(s) for background import & publishing.");
                     if (discovery.ProviderMessages.Count > 0)
                         sb.AppendLine($"Providers: {string.Join(" | ", discovery.ProviderMessages)}");
 
@@ -808,6 +901,7 @@ namespace MusicPlatform.API.Services.Import
             public int? ReleaseYear { get; set; }
             public bool ThisWeekOnly { get; set; }
             public bool LatestOnly { get; set; }
+            public bool IsAlbumSearch { get; set; }
         }
     }
 }

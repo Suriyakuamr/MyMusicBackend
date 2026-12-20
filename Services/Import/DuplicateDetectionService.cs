@@ -21,6 +21,15 @@ namespace MusicPlatform.API.Services.Import
             string? checksumSha256 = null,
             Guid? excludeSongId = null,
             CancellationToken ct = default);
+
+        Task<DuplicateCheckResult> CheckCatalogDuplicateAsync(
+            string title,
+            string singerOrArtist,
+            string movieOrAlbum,
+            string? checksumSha256,
+            double? durationSeconds,
+            Guid? excludeSongId = null,
+            CancellationToken ct = default);
     }
 
     public class DuplicateDetectionService : IDuplicateDetectionService
@@ -32,11 +41,23 @@ namespace MusicPlatform.API.Services.Import
             _context = context;
         }
 
-        public async Task<DuplicateCheckResult> CheckCatalogDuplicateAsync(
+        public Task<DuplicateCheckResult> CheckCatalogDuplicateAsync(
             string title,
             string singerOrArtist,
             string movieOrAlbum,
             string? checksumSha256 = null,
+            Guid? excludeSongId = null,
+            CancellationToken ct = default)
+        {
+            return CheckCatalogDuplicateAsync(title, singerOrArtist, movieOrAlbum, checksumSha256, null, excludeSongId, ct);
+        }
+
+        public async Task<DuplicateCheckResult> CheckCatalogDuplicateAsync(
+            string title,
+            string singerOrArtist,
+            string movieOrAlbum,
+            string? checksumSha256,
+            double? durationSeconds,
             Guid? excludeSongId = null,
             CancellationToken ct = default)
         {
@@ -80,11 +101,16 @@ namespace MusicPlatform.API.Services.Import
 
             foreach (var s in candidates)
             {
-                if (Normalize(s.Title) != normTitle) continue;
-
+                var existingTitle = Normalize(s.Title);
                 var existingArtist = Normalize(!string.IsNullOrWhiteSpace(s.Singer) ? s.Singer : s.Artist);
                 var existingDirector = Normalize(s.MusicDirector);
                 var existingAlbum = Normalize(!string.IsNullOrWhiteSpace(s.MovieName) ? s.MovieName : s.Album);
+
+                bool titleExactOrContained = existingTitle == normTitle ||
+                                             (existingTitle.Length >= 5 && normTitle.Length >= 5 &&
+                                              (existingTitle.Contains(normTitle) || normTitle.Contains(existingTitle)));
+
+                if (!titleExactOrContained) continue;
 
                 bool artistMatches = string.IsNullOrEmpty(normArtist) ||
                                      existingArtist == normArtist ||
@@ -98,8 +124,15 @@ namespace MusicPlatform.API.Services.Import
                                     existingAlbum.Contains(normAlbum) ||
                                     normAlbum.Contains(existingAlbum);
 
-                if (artistMatches && albumMatches)
+                bool durationMismatch = durationSeconds.HasValue && durationSeconds.Value > 0 && s.Duration > 0 &&
+                                        Math.Abs(durationSeconds.Value - s.Duration) > 4.0;
+
+                if (artistMatches && albumMatches && !durationMismatch)
                 {
+                    var matchBasis = existingTitle == normTitle ? "title" : "normalized title";
+                    if (durationSeconds.HasValue && durationSeconds.Value > 0 && s.Duration > 0)
+                        matchBasis += $" + duration (~{Math.Round(s.Duration)}s)";
+
                     return new DuplicateCheckResult
                     {
                         IsDuplicate = true,
@@ -107,7 +140,7 @@ namespace MusicPlatform.API.Services.Import
                         ExistingTitle = s.Title,
                         ExistingArtist = s.Artist,
                         ExistingAlbum = s.Album,
-                        Reason = $"Matching title, artist/singer, and movie/album already exists in catalog (ID: {s.Id})."
+                        Reason = $"Matching {matchBasis}, artist/singer, and movie/album already exists in catalog (ID: {s.Id})."
                     };
                 }
             }

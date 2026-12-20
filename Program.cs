@@ -69,6 +69,7 @@ builder.Services.AddScoped<IMusicDiscoveryProvider, AudiusDiscoveryProvider>();
 builder.Services.AddScoped<IMusicDiscoveryProvider, YouTubeDiscoveryProvider>();
 builder.Services.AddScoped<IMusicDiscoveryProvider, InternetArchiveAudioDiscoveryProvider>();
 builder.Services.AddScoped<IMusicDiscoveryProvider, ITunesSearchDiscoveryProvider>();
+builder.Services.AddScoped<IMusicDiscoveryProvider, MusicBrainzDiscoveryProvider>();
 builder.Services.AddScoped<IMusicDiscoveryProvider, MassTamilanReferenceDiscoveryProvider>();
 builder.Services.AddScoped<IMusicDiscoveryProvider, ConfigurableFeedDiscoveryProvider>();
 

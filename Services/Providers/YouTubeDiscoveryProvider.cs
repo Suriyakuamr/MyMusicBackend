@@ -2,6 +2,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using MusicPlatform.API.Models;
 using MusicPlatform.API.Models.Dtos;
+using MusicPlatform.API.Services.Import;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -68,19 +69,7 @@ namespace MusicPlatform.API.Services.Providers
 
             try
             {
-                var termParts = new List<string>();
-                if (!string.IsNullOrWhiteSpace(query.Title)) termParts.Add(query.Title.Trim());
-                if (!string.IsNullOrWhiteSpace(query.Artist)) termParts.Add(query.Artist.Trim());
-                if (!string.IsNullOrWhiteSpace(query.Singer)) termParts.Add(query.Singer.Trim());
-                if (!string.IsNullOrWhiteSpace(query.MovieName)) termParts.Add(query.MovieName.Trim());
-                if (!string.IsNullOrWhiteSpace(query.Album)) termParts.Add(query.Album.Trim());
-                if (!string.IsNullOrWhiteSpace(query.Query)) termParts.Add(query.Query.Trim());
-                if (termParts.Count == 0)
-                {
-                    termParts.Add(!string.IsNullOrWhiteSpace(query.Language) ? $"{query.Language} songs" : "Tamil songs");
-                }
-
-                var searchText = string.Join(" ", termParts);
+                var searchText = DiscoveryQueryHelper.BuildEffectiveSearchTerm(query, "Tamil songs");
                 if (!searchText.Contains("song", StringComparison.OrdinalIgnoreCase) &&
                     !searchText.Contains("audio", StringComparison.OrdinalIgnoreCase) &&
                     !searchText.Contains("music", StringComparison.OrdinalIgnoreCase))

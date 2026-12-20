@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using MusicPlatform.API.Models;
 using MusicPlatform.API.Models.Dtos;
+using MusicPlatform.API.Services.Import;
 using System;
 using System.Collections.Generic;
 using System.Net;
@@ -73,14 +74,12 @@ namespace MusicPlatform.API.Services.Providers
                 }
 
                 // 2. Fetch publicly listed metadata page cleanly without bypassing any blocks/challenges
+                var (cleanQuery, _) = DiscoveryQueryHelper.NormalizeQuery(
+                    !string.IsNullOrWhiteSpace(query.MovieName) ? query.MovieName : query.Query);
                 var targetPath = string.IsNullOrWhiteSpace(config.ApiEndpoint) ? "" : config.ApiEndpoint.TrimStart('/');
-                if (!string.IsNullOrWhiteSpace(query.MovieName))
+                if (!string.IsNullOrWhiteSpace(cleanQuery))
                 {
-                    targetPath = $"search?keyword={Uri.EscapeDataString(query.MovieName)}";
-                }
-                else if (!string.IsNullOrWhiteSpace(query.Query))
-                {
-                    targetPath = $"search?keyword={Uri.EscapeDataString(query.Query)}";
+                    targetPath = $"search?keyword={Uri.EscapeDataString(cleanQuery)}";
                 }
 
                 var pageUri = new Uri(baseUri, targetPath);
