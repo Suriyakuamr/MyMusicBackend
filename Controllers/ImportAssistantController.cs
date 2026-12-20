@@ -368,6 +368,7 @@ namespace MusicPlatform.API.Controllers
             [FromQuery] int page = 1,
             [FromQuery] int pageSize = 25)
         {
+            await _discoveryService.EnsureDefaultProvidersSeededAsync();
             page = Math.Max(1, page);
             pageSize = Math.Clamp(pageSize, 1, 100);
 

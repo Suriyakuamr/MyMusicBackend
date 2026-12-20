@@ -91,6 +91,33 @@ namespace MusicPlatform.API.Services.Import
                 changed = true;
             }
 
+            // Clean up stale un-imported non-MassTamilan discovered songs (e.g., previously cached iTunes/Apple Music rows)
+            var staleAppleOrRemoved = await _context.DiscoveredSongs
+                .Where(d => !d.PublishedSongId.HasValue &&
+                            d.Status != ImportSongStatus.Published &&
+                            d.Status != ImportSongStatus.PendingApproval &&
+                            (
+                                (d.SourceUrl != null && (d.SourceUrl.Contains("apple.com") || d.SourceUrl.Contains("itunes.apple.com") || d.SourceUrl.Contains("audius.co") || d.SourceUrl.Contains("musicbrainz.org") || d.SourceUrl.Contains("archive.org"))) ||
+                                (d.ProviderStreamingUrl != null && (d.ProviderStreamingUrl.Contains("apple.com") || d.ProviderStreamingUrl.Contains("itunes.apple.com"))) ||
+                                d.SourceName.Contains("iTunes") ||
+                                d.SourceName.Contains("Audius") ||
+                                d.SourceName.Contains("MusicBrainz") ||
+                                d.SourceName.Contains("Internet Archive")
+                            ))
+                .ToListAsync(ct);
+
+            if (staleAppleOrRemoved.Count > 0)
+            {
+                var staleIds = staleAppleOrRemoved.Select(s => s.Id).ToList();
+                var staleJobs = await _context.ImportJobs
+                    .Where(j => j.DiscoveredSongId.HasValue && staleIds.Contains(j.DiscoveredSongId.Value))
+                    .ToListAsync(ct);
+                foreach (var j in staleJobs) j.DiscoveredSongId = null;
+
+                _context.DiscoveredSongs.RemoveRange(staleAppleOrRemoved);
+                changed = true;
+            }
+
             if (changed)
             {
                 await _context.SaveChangesAsync(ct);
